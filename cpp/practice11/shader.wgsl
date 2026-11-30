@@ -30,8 +30,13 @@ const QUAD_VERTICES = array<vec2f, 6>(
 
 @vertex
 fn vertexMain(in: VertexIn) -> VertexOut {
+    let localZ = normalize(camera.position - in.position);
+    let localX = normalize(cross(vec3f(0.0, 1.0, 0.0), localZ));
+    let localY = cross(localZ, localX);
+
     let vertex = QUAD_VERTICES[in.vertexIndex];
-    let position = in.position + vec3f(vertex * EXTENT, 0.0);
+    let position = in.position + EXTENT * (vertex.x * localX + vertex.y * localY);
+
     return VertexOut(
         camera.viewProjection * vec4f(position, 1.0),
         vertex * 0.5 + vec2f(0.5)
