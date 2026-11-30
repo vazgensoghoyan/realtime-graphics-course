@@ -25,8 +25,18 @@ struct CameraUniforms
 struct Particle
 {
     math::vector3f position;
+    float padding0 = 0.f;
+    math::vector3f velocity;
+    float padding1 = 0.f;
+    float baseSize;
     float size;
     float rotation;
+    float padding2 = 0.f;
+};
+
+struct SimulateImmediates {
+    float dt;
+    float time;
 };
 
 WGPUShaderModule createShaderModule(WGPUDevice device, std::filesystem::path const & path) {
@@ -175,6 +185,52 @@ WGPUBindGroupLayout createBindGroupLayout(WGPUDevice device) {
     return wgpuDeviceCreateBindGroupLayout(device, &descriptor);
 }
 
+WGPUBindGroupLayout createComputeBindGroupLayout(WGPUDevice device) {
+    WGPUBindGroupLayoutEntry entry = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    entry.binding = 0;
+    entry.visibility = WGPUShaderStage_Compute;
+    entry.buffer.type = WGPUBufferBindingType_Storage;
+
+    WGPUBindGroupLayoutDescriptor descriptor = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    descriptor.entryCount = 1;
+    descriptor.entries = &entry;
+
+    return wgpuDeviceCreateBindGroupLayout(device, &descriptor);
+}
+
+WGPUBindGroup createComputeBindGroup(WGPUDevice device, WGPUBindGroupLayout layout, WGPUBuffer particleBuffer) {
+    WGPUBindGroupEntry computeEntry = WGPU_BIND_GROUP_ENTRY_INIT;
+    computeEntry.binding = 0;
+    computeEntry.buffer = particleBuffer;
+    computeEntry.size = WGPU_WHOLE_SIZE;
+
+    WGPUBindGroupDescriptor descriptor = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    descriptor.layout = layout;
+    descriptor.entryCount = 1;
+    descriptor.entries = &computeEntry;
+
+    return wgpuDeviceCreateBindGroup(device, &descriptor);
+}
+
+WGPUComputePipeline createComputePipeline(WGPUDevice device, WGPUShaderModule shaderModule, WGPUBindGroupLayout bindGroupLayout) {
+    WGPUPipelineLayoutDescriptor pipelineLayoutDescriptor = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    pipelineLayoutDescriptor.bindGroupLayoutCount = 1;
+    pipelineLayoutDescriptor.bindGroupLayouts = &bindGroupLayout;
+    pipelineLayoutDescriptor.immediateSize = sizeof(SimulateImmediates);
+
+    WGPUPipelineLayout pipelineLayout = wgpuDeviceCreatePipelineLayout(device, &pipelineLayoutDescriptor);
+
+    WGPUComputePipelineDescriptor descriptor = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+    descriptor.layout = pipelineLayout;
+    descriptor.compute.module = shaderModule;
+    descriptor.compute.entryPoint = {"computeMain", WGPU_STRLEN};
+
+    WGPUComputePipeline computePipeline = wgpuDeviceCreateComputePipeline(device, &descriptor);
+    wgpuPipelineLayoutRelease(pipelineLayout);
+
+    return computePipeline;
+}
+
 int main() try {
     WgpuApp app("Practice11", 1280, 720, false);
 
@@ -223,19 +279,34 @@ int main() try {
     std::vector<Particle> particles(256);
     for (Particle & particle : particles) {
         particle.position = {distribution(rng) * 2.f, distribution(rng) * 0.5f, distribution(rng) * 2.f};
-        particle.size = size_distribution(rng);
+        particle.velocity = {distribution(rng) * 0.2f, distribution(rng) * 0.2f, distribution(rng) * 0.2f};
+        particle.baseSize = size_distribution(rng);
+        particle.size = particle.baseSize;
         particle.rotation = rotation_distribution(rng);
     }
-    WGPUBuffer particleBuffer = loadBuffer(app.device(), app.queue(), particles, WGPUBufferUsage_Vertex);
+
+    WGPUBuffer particleBuffer = loadBuffer(
+        app.device(),
+        app.queue(),
+        particles,
+        WGPUBufferUsage_Vertex | WGPUBufferUsage_Storage
+    );
+
+    WGPUBindGroupLayout computeBindGroupLayout = createComputeBindGroupLayout(app.device());
+    WGPUBindGroup computeBindGroup = createComputeBindGroup(app.device(), computeBindGroupLayout, particleBuffer);
+    WGPUShaderModule computeShaderModule = createShaderModule(app.device(), projectRoot / "simulate.wgsl");
+    WGPUComputePipeline computePipeline = createComputePipeline(app.device(), computeShaderModule, computeBindGroupLayout);
 
     WGPUTexture depthBuffer = nullptr;
     WGPUTextureView depthBufferView = nullptr;
 
+    float elapsedTime = 0.f;
     auto lastFrameStart = std::chrono::high_resolution_clock::now();
     float camera_distance = 4.f;
     float camera_rotation = 0.f;
     float camera_azimuth = std::numbers::pi_v<float> / 12.f;
     std::unordered_set<SDL_Keycode> keydown;
+    bool paused = false;
 
     bool running = true;
     while (running) {
@@ -249,12 +320,22 @@ int main() try {
                 app.resize(event.window.data1, event.window.data2);
                 break;
             case SDL_EVENT_KEY_DOWN:
-                keydown.insert(event.key.key);
+                if (event.key.key == SDLK_ESCAPE) {
+                    running = false;
+                } else if (event.key.key == SDLK_SPACE) {
+                    paused = !paused;
+                } else {
+                    keydown.insert(event.key.key);
+                }
                 break;
             case SDL_EVENT_KEY_UP:
                 keydown.erase(event.key.key);
                 break;
             }
+        }
+
+        if (!running) {
+            break;
         }
 
         std::optional<WGPUSurfaceTexture> surfaceTexture = app.beginFrame();
@@ -285,6 +366,9 @@ int main() try {
         auto const now = std::chrono::high_resolution_clock::now();
         float const dt = std::chrono::duration<float>(now - lastFrameStart).count();
         lastFrameStart = now;
+        if (!paused) {
+            elapsedTime += dt;
+        }
 
         if (keydown.contains(SDLK_LEFT)) camera_rotation += 3.f * dt;
         if (keydown.contains(SDLK_RIGHT)) camera_rotation -= 3.f * dt;
@@ -304,6 +388,20 @@ int main() try {
 
         WGPUTextureView targetView = wgpuTextureCreateView(surfaceTexture->texture, nullptr);
         WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(app.device(), nullptr);
+
+        if (!paused) {
+            SimulateImmediates immediates{dt, elapsedTime};
+
+            WGPUComputePassEncoder computePass = wgpuCommandEncoderBeginComputePass(encoder, nullptr);
+
+            wgpuComputePassEncoderSetPipeline(computePass, computePipeline);
+            wgpuComputePassEncoderSetBindGroup(computePass, 0, computeBindGroup, 0, nullptr);
+            wgpuComputePassEncoderSetImmediates(computePass, 0, &immediates, sizeof(immediates));
+            wgpuComputePassEncoderDispatchWorkgroups(computePass, (particles.size() + 63) / 64, 1, 1);
+
+            wgpuComputePassEncoderEnd(computePass);
+            wgpuComputePassEncoderRelease(computePass);
+        }
 
         WGPURenderPassColorAttachment colorAttachment = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         colorAttachment.view = targetView;
@@ -346,6 +444,10 @@ int main() try {
 
     if (depthBufferView) wgpuTextureViewRelease(depthBufferView);
     if (depthBuffer) wgpuTextureRelease(depthBuffer);
+    wgpuComputePipelineRelease(computePipeline);
+    wgpuShaderModuleRelease(computeShaderModule);
+    wgpuBindGroupRelease(computeBindGroup);
+    wgpuBindGroupLayoutRelease(computeBindGroupLayout);
     wgpuBufferRelease(particleBuffer);
     wgpuBufferRelease(cameraUniformBuffer);
     wgpuBindGroupRelease(bindGroup);
