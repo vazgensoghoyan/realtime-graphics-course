@@ -1,6 +1,8 @@
 struct VertexIn {
     @builtin(vertex_index) vertexIndex: u32,
     @location(0) position: vec3f,
+    @location(1) size: f32,
+    @location(2) rotation: f32,
 }
 
 struct VertexOut {
@@ -17,8 +19,6 @@ struct Camera {
 @group(0) @binding(1) var particleTexture: texture_2d<f32>;
 @group(0) @binding(2) var particleSampler: sampler;
 
-const EXTENT = 0.05;
-
 const QUAD_VERTICES = array<vec2f, 6>(
     vec2f(-1.0, -1.0),
     vec2f( 1.0, -1.0),
@@ -34,12 +34,21 @@ fn vertexMain(in: VertexIn) -> VertexOut {
     let localX = normalize(cross(vec3f(0.0, 1.0, 0.0), localZ));
     let localY = cross(localZ, localX);
 
-    let vertex = QUAD_VERTICES[in.vertexIndex];
-    let position = in.position + EXTENT * (vertex.x * localX + vertex.y * localY);
+    let corner = QUAD_VERTICES[in.vertexIndex];
+
+    let c = cos(in.rotation);
+    let s = sin(in.rotation);
+    let rotated = vec2f(
+        c * corner.x - s * corner.y,
+        s * corner.x + c * corner.y
+    );
+
+    let offset = rotated.x * localX + rotated.y * localY;
+    let position = in.position + in.size * offset;
 
     return VertexOut(
         camera.viewProjection * vec4f(position, 1.0),
-        vertex * 0.5 + vec2f(0.5)
+        corner * 0.5 + vec2f(0.5)
     );
 }
 

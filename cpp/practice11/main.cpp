@@ -25,6 +25,8 @@ struct CameraUniforms
 struct Particle
 {
     math::vector3f position;
+    float size;
+    float rotation;
 };
 
 WGPUShaderModule createShaderModule(WGPUDevice device, std::filesystem::path const & path) {
@@ -70,15 +72,24 @@ WGPURenderPipeline createPipeline(WGPUDevice device, WGPUShaderModule shaderModu
     fragmentState.targetCount = 1;
     fragmentState.targets = &colorTargetState;
 
-    WGPUVertexAttribute attribute = WGPU_VERTEX_ATTRIBUTE_INIT;
-    attribute.offset = offsetof(Particle, position);
-    attribute.shaderLocation = 0;
-    attribute.format = WGPUVertexFormat_Float32x3;
+    WGPUVertexAttribute attributes[3];
+    attributes[0] = WGPU_VERTEX_ATTRIBUTE_INIT;
+    attributes[0].offset = offsetof(Particle, position);
+    attributes[0].shaderLocation = 0;
+    attributes[0].format = WGPUVertexFormat_Float32x3;
+    attributes[1] = WGPU_VERTEX_ATTRIBUTE_INIT;
+    attributes[1].offset = offsetof(Particle, size);
+    attributes[1].shaderLocation = 1;
+    attributes[1].format = WGPUVertexFormat_Float32;
+    attributes[2] = WGPU_VERTEX_ATTRIBUTE_INIT;
+    attributes[2].offset = offsetof(Particle, rotation);
+    attributes[2].shaderLocation = 2;
+    attributes[2].format = WGPUVertexFormat_Float32;
 
     WGPUVertexBufferLayout vertexBufferLayout = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
     vertexBufferLayout.arrayStride = sizeof(Particle);
-    vertexBufferLayout.attributeCount = 1;
-    vertexBufferLayout.attributes = &attribute;
+    vertexBufferLayout.attributeCount = std::size(attributes);
+    vertexBufferLayout.attributes = attributes;
     vertexBufferLayout.stepMode = WGPUVertexStepMode_Instance;
 
     WGPUDepthStencilState depthStencilState = WGPU_DEPTH_STENCIL_STATE_INIT;
@@ -206,10 +217,14 @@ int main() try {
 
     std::default_random_engine rng;
     std::uniform_real_distribution<float> distribution(-1.f, 1.f);
+    std::uniform_real_distribution<float> size_distribution(0.01f, 0.05f);
+    std::uniform_real_distribution<float> rotation_distribution(-3.f, 3.f);
 
     std::vector<Particle> particles(256);
     for (Particle & particle : particles) {
         particle.position = {distribution(rng) * 2.f, distribution(rng) * 0.5f, distribution(rng) * 2.f};
+        particle.size = size_distribution(rng);
+        particle.rotation = rotation_distribution(rng);
     }
     WGPUBuffer particleBuffer = loadBuffer(app.device(), app.queue(), particles, WGPUBufferUsage_Vertex);
 
