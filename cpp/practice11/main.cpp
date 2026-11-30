@@ -73,9 +73,18 @@ WGPURenderPipeline createPipeline(WGPUDevice device, WGPUShaderModule shaderModu
 
     WGPUPipelineLayout pipelineLayout = wgpuDeviceCreatePipelineLayout(device, &pipelineLayoutDescriptor);
 
+    WGPUBlendState blendState = WGPU_BLEND_STATE_INIT;
+    blendState.color.srcFactor = WGPUBlendFactor_SrcAlpha;
+    blendState.color.dstFactor = WGPUBlendFactor_One;
+    blendState.color.operation = WGPUBlendOperation_Add;
+    blendState.alpha.srcFactor = WGPUBlendFactor_One;
+    blendState.alpha.dstFactor = WGPUBlendFactor_One;
+    blendState.alpha.operation = WGPUBlendOperation_Add;
+
     WGPUColorTargetState colorTargetState = WGPU_COLOR_TARGET_STATE_INIT;
     colorTargetState.format = surfaceFormat;
     colorTargetState.writeMask = WGPUColorWriteMask_All;
+    colorTargetState.blend = &blendState;
 
     WGPUFragmentState fragmentState = WGPU_FRAGMENT_STATE_INIT;
     fragmentState.module = shaderModule;
@@ -83,30 +92,33 @@ WGPURenderPipeline createPipeline(WGPUDevice device, WGPUShaderModule shaderModu
     fragmentState.targetCount = 1;
     fragmentState.targets = &colorTargetState;
 
-    WGPUVertexAttribute attributes[3];
+    WGPUVertexAttribute attributes[4];
+
     attributes[0] = WGPU_VERTEX_ATTRIBUTE_INIT;
     attributes[0].offset = offsetof(Particle, position);
     attributes[0].shaderLocation = 0;
     attributes[0].format = WGPUVertexFormat_Float32x3;
+
     attributes[1] = WGPU_VERTEX_ATTRIBUTE_INIT;
-    attributes[1].offset = offsetof(Particle, size);
+    attributes[1].offset = offsetof(Particle, baseSize);
     attributes[1].shaderLocation = 1;
     attributes[1].format = WGPUVertexFormat_Float32;
+
     attributes[2] = WGPU_VERTEX_ATTRIBUTE_INIT;
-    attributes[2].offset = offsetof(Particle, rotation);
+    attributes[2].offset = offsetof(Particle, size);
     attributes[2].shaderLocation = 2;
     attributes[2].format = WGPUVertexFormat_Float32;
+
+    attributes[3] = WGPU_VERTEX_ATTRIBUTE_INIT;
+    attributes[3].offset = offsetof(Particle, rotation);
+    attributes[3].shaderLocation = 3;
+    attributes[3].format = WGPUVertexFormat_Float32;
 
     WGPUVertexBufferLayout vertexBufferLayout = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
     vertexBufferLayout.arrayStride = sizeof(Particle);
     vertexBufferLayout.attributeCount = std::size(attributes);
     vertexBufferLayout.attributes = attributes;
     vertexBufferLayout.stepMode = WGPUVertexStepMode_Instance;
-
-    WGPUDepthStencilState depthStencilState = WGPU_DEPTH_STENCIL_STATE_INIT;
-    depthStencilState.format = WGPUTextureFormat_Depth24Plus;
-    depthStencilState.depthWriteEnabled = WGPUOptionalBool_True;
-    depthStencilState.depthCompare = WGPUCompareFunction_Less;
 
     WGPURenderPipelineDescriptor renderPipelineDescriptor = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
     renderPipelineDescriptor.layout = pipelineLayout;
@@ -117,7 +129,6 @@ WGPURenderPipeline createPipeline(WGPUDevice device, WGPUShaderModule shaderModu
     renderPipelineDescriptor.primitive.topology = WGPUPrimitiveTopology_TriangleList;
     renderPipelineDescriptor.primitive.cullMode = WGPUCullMode_None;
     renderPipelineDescriptor.fragment = &fragmentState;
-    renderPipelineDescriptor.depthStencil = &depthStencilState;
 
     WGPURenderPipeline renderPipeline = wgpuDeviceCreateRenderPipeline(device, &renderPipelineDescriptor);
     wgpuPipelineLayoutRelease(pipelineLayout);
@@ -406,17 +417,9 @@ int main() try {
         colorAttachment.storeOp = WGPUStoreOp_Store;
         colorAttachment.clearValue = {0.0, 0.0, 0.0, 1.0};
 
-        WGPURenderPassDepthStencilAttachment depthStencilAttachment = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-        depthStencilAttachment.view = depthBufferView;
-        depthStencilAttachment.depthLoadOp = WGPULoadOp_Clear;
-        depthStencilAttachment.depthStoreOp = WGPUStoreOp_Discard;
-        depthStencilAttachment.depthClearValue = 1.f;
-        depthStencilAttachment.depthReadOnly = WGPU_FALSE;
-
         WGPURenderPassDescriptor renderPassDescriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
         renderPassDescriptor.colorAttachmentCount = 1;
         renderPassDescriptor.colorAttachments = &colorAttachment;
-        renderPassDescriptor.depthStencilAttachment = &depthStencilAttachment;
         WGPURenderPassEncoder renderPass = wgpuCommandEncoderBeginRenderPass(encoder, &renderPassDescriptor);
 
         wgpuRenderPassEncoderSetPipeline(renderPass, renderPipeline);

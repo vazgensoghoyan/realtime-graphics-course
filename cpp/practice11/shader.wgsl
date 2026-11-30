@@ -1,13 +1,15 @@
 struct VertexIn {
     @builtin(vertex_index) vertexIndex: u32,
     @location(0) position: vec3f,
-    @location(1) size: f32,
-    @location(2) rotation: f32,
+    @location(1) baseSize: f32,
+    @location(2) size: f32,
+    @location(3) rotation: f32,
 }
 
 struct VertexOut {
     @builtin(position) position: vec4f,
     @location(0) texcoord: vec2f,
+    @location(1) fade: f32,
 }
 
 struct Camera {
@@ -46,13 +48,17 @@ fn vertexMain(in: VertexIn) -> VertexOut {
     let offset = rotated.x * localX + rotated.y * localY;
     let position = in.position + in.size * offset;
 
+    let fade = clamp(in.size / in.baseSize, 0.0, 1.0);
+
     return VertexOut(
         camera.viewProjection * vec4f(position, 1.0),
-        corner * 0.5 + vec2f(0.5)
+        corner * 0.5 + vec2f(0.5),
+        fade
     );
 }
 
 @fragment
-fn fragmentMain() -> @location(0) vec4f {
-    return vec4f(1.0, 1.0, 1.0, 1.0);
+fn fragmentMain(in: VertexOut) -> @location(0) vec4f {
+    let texel = textureSample(particleTexture, particleSampler, in.texcoord);
+    return vec4f(texel.rgb, texel.a * in.fade);
 }

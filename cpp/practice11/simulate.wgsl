@@ -50,7 +50,7 @@ fn generateNewParticle(rng: ptr<function, RNG>) -> Particle {
     var particle: Particle;
     particle.position = vec3f(rand(rng, -2.0, 2.0), rand(rng, 0.8, 1.6), rand(rng, -2.0, 2.0));
     particle.velocity = vec3f(rand(rng, -0.2, 0.2), rand(rng, -0.75, -0.25), rand(rng, -0.2, 0.2));
-    particle.baseSize = rand(rng, 0.01, 0.05);
+    particle.baseSize = rand(rng, 0.01, 0.1);
     particle.size = particle.baseSize;
     particle.rotation = rand(rng, 0.0, 6.2831853);
     return particle;
