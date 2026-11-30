@@ -5,6 +5,7 @@
 
 #include <webgpu.h>
 
+#include <algorithm>
 #include <chrono>
 #include <exception>
 #include <filesystem>
@@ -24,13 +25,13 @@ struct CameraUniforms
 
 struct Particle
 {
-    math::vector3f position;
+    math::vector3f position = {};
     float padding0 = 0.f;
-    math::vector3f velocity;
+    math::vector3f velocity = {};
     float padding1 = 0.f;
-    float baseSize;
-    float size;
-    float rotation;
+    float baseSize = 0.f;
+    float size = 0.f;
+    float rotation = 0.f;
     float padding2 = 0.f;
 };
 
@@ -276,15 +277,8 @@ int main() try {
     std::uniform_real_distribution<float> size_distribution(0.01f, 0.05f);
     std::uniform_real_distribution<float> rotation_distribution(-3.f, 3.f);
 
+    std::size_t activeParticleCount = 0; // updated in cycle
     std::vector<Particle> particles(256);
-    for (Particle & particle : particles) {
-        particle.position = {distribution(rng) * 2.f, distribution(rng) * 0.5f, distribution(rng) * 2.f};
-        particle.velocity = {distribution(rng) * 0.2f, distribution(rng) * 0.2f, distribution(rng) * 0.2f};
-        particle.baseSize = size_distribution(rng);
-        particle.size = particle.baseSize;
-        particle.rotation = rotation_distribution(rng);
-    }
-
     WGPUBuffer particleBuffer = loadBuffer(
         app.device(),
         app.queue(),
@@ -390,6 +384,9 @@ int main() try {
         WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(app.device(), nullptr);
 
         if (!paused) {
+            // show by one, beautifully
+            activeParticleCount = std::min(activeParticleCount + 1, particles.size());
+
             SimulateImmediates immediates{dt, elapsedTime};
 
             WGPUComputePassEncoder computePass = wgpuCommandEncoderBeginComputePass(encoder, nullptr);
@@ -397,7 +394,7 @@ int main() try {
             wgpuComputePassEncoderSetPipeline(computePass, computePipeline);
             wgpuComputePassEncoderSetBindGroup(computePass, 0, computeBindGroup, 0, nullptr);
             wgpuComputePassEncoderSetImmediates(computePass, 0, &immediates, sizeof(immediates));
-            wgpuComputePassEncoderDispatchWorkgroups(computePass, (particles.size() + 63) / 64, 1, 1);
+            wgpuComputePassEncoderDispatchWorkgroups(computePass, (activeParticleCount + 63) / 64, 1, 1);
 
             wgpuComputePassEncoderEnd(computePass);
             wgpuComputePassEncoderRelease(computePass);
@@ -425,7 +422,7 @@ int main() try {
         wgpuRenderPassEncoderSetPipeline(renderPass, renderPipeline);
         wgpuRenderPassEncoderSetBindGroup(renderPass, 0, bindGroup, 0, nullptr);
         wgpuRenderPassEncoderSetVertexBuffer(renderPass, 0, particleBuffer, 0, WGPU_WHOLE_SIZE);
-        wgpuRenderPassEncoderDraw(renderPass, 6, particles.size(), 0, 0);
+        wgpuRenderPassEncoderDraw(renderPass, 6, activeParticleCount, 0, 0);
 
         wgpuRenderPassEncoderEnd(renderPass);
         wgpuRenderPassEncoderRelease(renderPass);
