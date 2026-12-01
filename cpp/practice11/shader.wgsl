@@ -20,6 +20,7 @@ struct Camera {
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var particleTexture: texture_2d<f32>;
 @group(0) @binding(2) var particleSampler: sampler;
+@group(0) @binding(3) var paletteTexture: texture_1d<f32>;
 
 const QUAD_VERTICES = array<vec2f, 6>(
     vec2f(-1.0, -1.0),
@@ -60,5 +61,6 @@ fn vertexMain(in: VertexIn) -> VertexOut {
 @fragment
 fn fragmentMain(in: VertexOut) -> @location(0) vec4f {
     let texel = textureSample(particleTexture, particleSampler, in.texcoord);
-    return vec4f(texel.rgb, texel.a * in.fade);
+    let palette = textureSample(paletteTexture, particleSampler, texel.r);
+    return vec4f(palette.rgb, texel.r * in.fade);
 }

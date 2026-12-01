@@ -173,8 +173,39 @@ WGPUTexture loadTexture(WGPUDevice device, WGPUQueue queue, std::filesystem::pat
     return texture;
 }
 
+WGPUTexture createPaletteTexture(WGPUDevice device, WGPUQueue queue) {
+    std::uint8_t const pixels[] = {
+        0, 0, 0, 0,
+        255, 0, 0, 255,
+        255, 255, 0, 255,
+        255, 255, 255, 255,
+    };
+
+    WGPUTextureDescriptor descriptor = WGPU_TEXTURE_DESCRIPTOR_INIT;
+    descriptor.usage = WGPUTextureUsage_CopyDst | WGPUTextureUsage_TextureBinding;
+    descriptor.dimension = WGPUTextureDimension_1D;
+    descriptor.size = {4, 1, 1};
+    descriptor.format = WGPUTextureFormat_RGBA8Unorm;
+    descriptor.mipLevelCount = 1;
+
+    WGPUTexture texture = wgpuDeviceCreateTexture(device, &descriptor);
+
+    WGPUTexelCopyTextureInfo destination = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    destination.texture = texture;
+
+    WGPUTexelCopyBufferLayout source = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+    source.bytesPerRow = sizeof(pixels);
+    source.rowsPerImage = 1;
+
+    WGPUExtent3D size{4, 1, 1};
+    wgpuQueueWriteTexture(queue, &destination, pixels, sizeof(pixels), &source, &size);
+
+    return texture;
+}
+
 WGPUBindGroupLayout createBindGroupLayout(WGPUDevice device) {
-    WGPUBindGroupLayoutEntry entries[3] = {
+    WGPUBindGroupLayoutEntry entries[4] = {
+        WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,
         WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,
         WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,
         WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,
@@ -189,6 +220,10 @@ WGPUBindGroupLayout createBindGroupLayout(WGPUDevice device) {
     entries[2].binding = 2;
     entries[2].visibility = WGPUShaderStage_Fragment;
     entries[2].sampler.type = WGPUSamplerBindingType_Filtering;
+    entries[3].binding = 3;
+    entries[3].visibility = WGPUShaderStage_Fragment;
+    entries[3].texture.viewDimension = WGPUTextureViewDimension_1D;
+    entries[3].texture.sampleType = WGPUTextureSampleType_Float;
 
     WGPUBindGroupLayoutDescriptor descriptor = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
     descriptor.entries = entries;
@@ -255,6 +290,14 @@ int main() try {
     WGPUTexture particleTexture = loadTexture(app.device(), app.queue(), projectRoot / "particle.png");
     WGPUTextureView particleTextureView = wgpuTextureCreateView(particleTexture, nullptr);
 
+    WGPUTexture paletteTexture = createPaletteTexture(app.device(), app.queue());
+
+    WGPUTextureViewDescriptor paletteViewDescriptor = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
+    paletteViewDescriptor.dimension = WGPUTextureViewDimension_1D;
+    paletteViewDescriptor.mipLevelCount = 1;
+    paletteViewDescriptor.arrayLayerCount = 1;
+    WGPUTextureView paletteTextureView = wgpuTextureCreateView(paletteTexture, &paletteViewDescriptor);
+
     WGPUSamplerDescriptor samplerDescriptor = WGPU_SAMPLER_DESCRIPTOR_INIT;
     samplerDescriptor.addressModeU = WGPUAddressMode_ClampToEdge;
     samplerDescriptor.addressModeV = WGPUAddressMode_ClampToEdge;
@@ -264,7 +307,8 @@ int main() try {
     samplerDescriptor.mipmapFilter = WGPUMipmapFilterMode_Linear;
     WGPUSampler particleSampler = wgpuDeviceCreateSampler(app.device(), &samplerDescriptor);
 
-    WGPUBindGroupEntry entries[3] = {
+    WGPUBindGroupEntry entries[4] = {
+        WGPU_BIND_GROUP_ENTRY_INIT,
         WGPU_BIND_GROUP_ENTRY_INIT,
         WGPU_BIND_GROUP_ENTRY_INIT,
         WGPU_BIND_GROUP_ENTRY_INIT,
@@ -276,6 +320,8 @@ int main() try {
     entries[1].textureView = particleTextureView;
     entries[2].binding = 2;
     entries[2].sampler = particleSampler;
+    entries[3].binding = 3;
+    entries[3].textureView = paletteTextureView;
 
     WGPUBindGroupDescriptor bindGroupDescriptor = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
     bindGroupDescriptor.layout = bindGroupLayout;
@@ -454,6 +500,8 @@ int main() try {
     wgpuSamplerRelease(particleSampler);
     wgpuTextureViewRelease(particleTextureView);
     wgpuTextureRelease(particleTexture);
+    wgpuTextureViewRelease(paletteTextureView);
+    wgpuTextureRelease(paletteTexture);
     wgpuRenderPipelineRelease(renderPipeline);
     wgpuShaderModuleRelease(shaderModule);
     wgpuBindGroupLayoutRelease(bindGroupLayout);
