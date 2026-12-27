@@ -109,6 +109,7 @@ WGPUDevice requestDevice(WGPUAdapter adapter) {
     WGPUFeatureName const features[] = {
         static_cast<WGPUFeatureName>(WGPUNativeFeature_Immediates),
         static_cast<WGPUFeatureName>(WGPUFeatureName_Float32Filterable),
+        WGPUFeatureName_TimestampQuery,
     };
     WGPULimits limits = WGPU_LIMITS_INIT;
     limits.maxImmediateSize = 128;
@@ -307,6 +308,16 @@ void WgpuApp::grab_mouse(bool grab)
         SDL_HideCursor();
     else
         SDL_ShowCursor();
+}
+
+void WgpuApp::startTextInput() {
+    if (!SDL_StartTextInput(window_)) {
+        throw std::runtime_error(std::string("SDL_StartTextInput: ") + SDL_GetError());
+    }
+}
+
+void WgpuApp::stopTextInput() {
+    SDL_StopTextInput(window_);
 }
 
 std::optional<WGPUSurfaceTexture> WgpuApp::beginFrame() {
