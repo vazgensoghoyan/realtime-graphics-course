@@ -52,14 +52,28 @@ fn intersectBBox(origin: vec3f, direction: vec3f) -> vec2f {
 }
 
 const PI = 3.141592653589793;
-const showRayLength = false;
-const showMidpointDensity = false;
-const absorption = 1.0;
+const absorption = vec3f(0.0);
+const scattering = vec3f(5.0, 10.0, 15.0);
+const extinction = absorption + scattering;
 const steps = 64;
+const lightSteps = 16;
 
 fn density(p: vec3f) -> f32 {
     let uvw = (p - volume.bboxMin) / (volume.bboxMax - volume.bboxMin);
     return textureSampleLevel(cloudTexture, cloudSampler, uvw, 0.0).r;
+}
+
+fn lightOpticalDepth(p: vec3f) -> vec3f {
+    let hit = intersectBBox(p, volume.lightDirection);
+    let tMin = max(hit.x, 0.0);
+    let dt = (hit.y - tMin) / f32(lightSteps);
+
+    var depth = vec3f(0.0);
+    for (var i = 0; i < lightSteps; i++) {
+        let t = tMin + (f32(i) + 0.5) * dt;
+        depth += extinction * density(p + t * volume.lightDirection) * dt;
+    }
+    return depth;
 }
 
 @fragment
@@ -67,25 +81,21 @@ fn fragmentMain(in: VertexOut) -> @location(0) vec4f {
     let direction = normalize(in.position - camera.position);
     let hit = intersectBBox(camera.position, direction);
     let tMin = max(hit.x, 0.0);
-    let rayLength = hit.y - tMin;
+    let dt = (hit.y - tMin) / f32(steps);
 
-    if showRayLength {
-        return vec4f(vec3f(rayLength / 4.0), 1.0);
-    }
-
-    if showMidpointDensity {
-        let midpoint = camera.position + direction * ((tMin + hit.y) / 2.0);
-        return vec4f(vec3f(density(midpoint)), 1.0);
-    }
-
-    let dt = rayLength / f32(steps);
-    var opticalDepth = 0.0;
+    var opticalDepth = vec3f(0.0);
+    var scatteredLight = vec3f(0.0);
     for (var i = 0; i < steps; i++) {
         let t = tMin + (f32(i) + 0.5) * dt;
         let p = camera.position + t * direction;
-        opticalDepth += absorption * density(p) * dt;
+        let d = density(p);
+        opticalDepth += extinction * d * dt;
+
+        let transmission = exp(-opticalDepth - lightOpticalDepth(p));
+        scatteredLight += volume.lightIntensity * transmission * d * scattering * dt / (4.0 * PI);
     }
 
-    let opacity = 1.0 - exp(-opticalDepth);
-    return vec4f(0.25, 0.0, 0.25, opacity);
+    let opacity = vec3f(1.0) - exp(-opticalDepth);
+    let sky = vec3f(0.6, 0.8, 1.0);
+    return vec4f(mix(sky, scatteredLight, opacity), 1.0);
 }

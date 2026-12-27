@@ -170,7 +170,7 @@ WGPURenderPipeline createPipeline(WGPUDevice device, WGPUShaderModule shaderModu
     colorTargetState.writeMask = WGPUColorWriteMask_All;
 
     WGPUBlendState blendState = WGPU_BLEND_STATE_INIT;
-    blendState.color.srcFactor = WGPUBlendFactor_SrcAlpha;
+    blendState.color.srcFactor = WGPUBlendFactor_One;
     blendState.color.dstFactor = WGPUBlendFactor_OneMinusSrcAlpha;
     blendState.color.operation = WGPUBlendOperation_Add;
     blendState.alpha.srcFactor = WGPUBlendFactor_SrcAlpha;
