@@ -50,8 +50,20 @@ fn intersectBBox(origin: vec3f, direction: vec3f) -> vec2f {
 }
 
 const PI = 3.141592653589793;
+const showRayLength = false;
+const absorption = 1.0;
 
 @fragment
 fn fragmentMain(in: VertexOut) -> @location(0) vec4f {
-    return vec4f(0.25, 0.0, 0.25, 1.0);
+    let direction = normalize(in.position - camera.position);
+    let hit = intersectBBox(camera.position, direction);
+    let rayLength = hit.y - max(hit.x, 0.0);
+
+    if showRayLength {
+        return vec4f(vec3f(rayLength / 4.0), 1.0);
+    }
+
+    let opticalDepth = rayLength * absorption;
+    let opacity = 1.0 - exp(-opticalDepth);
+    return vec4f(0.25, 0.0, 0.25, opacity);
 }
