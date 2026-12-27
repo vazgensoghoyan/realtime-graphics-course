@@ -23,6 +23,7 @@ struct VertexOut {
 @group(0) @binding(1) var<uniform> volume: VolumeUniforms;
 @group(0) @binding(2) var cloudTexture: texture_3d<f32>;
 @group(0) @binding(3) var cloudSampler: sampler;
+@group(0) @binding(4) var blueNoise: texture_2d<f32>;
 
 @vertex
 fn vertexMain(in: VertexIn) -> VertexOut {
@@ -83,10 +84,13 @@ fn fragmentMain(in: VertexOut) -> @location(0) vec4f {
     let tMin = max(hit.x, 0.0);
     let dt = (hit.y - tMin) / f32(steps);
 
+    let pixel = vec2u(in.clipPosition.xy) % textureDimensions(blueNoise);
+    let offset = textureLoad(blueNoise, pixel, 0).r;
+
     var opticalDepth = vec3f(0.0);
     var scatteredLight = vec3f(0.0);
     for (var i = 0; i < steps; i++) {
-        let t = tMin + (f32(i) + 0.5) * dt;
+        let t = tMin + (f32(i) + offset) * dt;
         let p = camera.position + t * direction;
         let d = density(p);
         opticalDepth += extinction * d * dt;
