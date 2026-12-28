@@ -6,10 +6,8 @@
 
 #include <webgpu.h>
 
-#include <algorithm>
 #include <cassert>
 #include <chrono>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -319,6 +317,22 @@ WGPURenderPipeline createPipeline(WGPUDevice device, WGPUShaderModule shaderModu
     return renderPipeline;
 }
 
+void updateBones(std::vector<math::matrix4f>& bones, const GltfModel& model, const GltfModel::Animation& animation, float time) {
+    for (std::size_t i = 0; i < bones.size(); ++i) {
+        const auto& track = animation.bones[i];
+        const auto local = math::translation(track.translation(time))
+            * math::rotation(track.rotation(time))
+            * math::scale(track.scale(time));
+
+        const int parent = model.bones[i].parent;
+        bones[i] = parent == -1 ? local : bones[parent] * local;
+    }
+
+    for (std::size_t i = 0; i < bones.size(); ++i) {
+        bones[i] = math::transpose(bones[i] * model.bones[i].inverseBindMatrix);
+    }
+}
+
 int main() try {
     WgpuApp app("Practice13", 1280, 720, false);
 
@@ -352,6 +366,7 @@ int main() try {
     if (inputModel.bones.size() > MAX_BONES)
         throw std::runtime_error("Too many bones");
 
+    const auto& animation = inputModel.animations.at("hip-hop");
     std::vector<math::matrix4f> bones(inputModel.bones.size());
     WGPUBuffer bonesBuffer = createBuffer(app.device(), MAX_BONES * sizeof(math::matrix4f), WGPUBufferUsage_Uniform);
 
@@ -448,8 +463,7 @@ int main() try {
         if (!paused)
             time += dt;
 
-        float const scale = 0.75f + std::cos(time) * 0.25f;
-        std::fill(bones.begin(), bones.end(), math::scale(math::vector3f{scale, scale, scale}));
+        updateBones(bones, inputModel, animation, 0.f);
         wgpuQueueWriteBuffer(app.queue(), bonesBuffer, 0, bones.data(), bones.size() * sizeof(math::matrix4f));
 
         if (keydown.contains(SDLK_UP)) cameraDistance -= 3.f * dt;
@@ -496,7 +510,7 @@ int main() try {
 
         wgpuRenderPassEncoderSetBindGroup(renderPass, 0, uniformBindGroup, 0, nullptr);
         Immediates const immediates {
-            .modelTranspose = math::matrix4f::identity(),
+            .modelTranspose = math::scale(math::vector3f{0.01f, 0.01f, 0.01f}),
         };
         auto drawModels = [&](bool transparent) {
             wgpuRenderPassEncoderSetPipeline(renderPass, transparent ? transparentPipeline : opaquePipeline);
