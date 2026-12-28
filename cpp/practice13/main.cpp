@@ -6,8 +6,10 @@
 
 #include <webgpu.h>
 
+#include <algorithm>
 #include <cassert>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -317,12 +319,64 @@ WGPURenderPipeline createPipeline(WGPUDevice device, WGPUShaderModule shaderModu
     return renderPipeline;
 }
 
-void updateBones(std::vector<math::matrix4f>& bones, const GltfModel& model, const GltfModel::Animation& animation, float time) {
+struct BonePose {
+    math::vector3f translation;
+    math::quaternionf rotation;
+    math::vector3f scale;
+};
+
+BonePose samplePose(const GltfModel::BoneAnimation& track, float time) {
+    return {track.translation(time), track.rotation(time), track.scale(time)};
+}
+
+struct AnimationPlayer {
+    static constexpr float blendDuration = 0.5f;
+    const GltfModel::Animation* current;
+    const GltfModel::Animation* previous = nullptr;
+    float blendStart = -blendDuration;
+    std::vector<BonePose> pose;
+    std::vector<BonePose> interruptedPose;
+
+    void switchTo(const GltfModel::Animation& next, float time) {
+        if (current == &next) return;
+
+        previous = current;
+        if (time - blendStart < blendDuration) {
+            interruptedPose = pose;
+            previous = nullptr;
+        }
+        current = &next;
+        blendStart = time;
+    }
+
+    void update(float time) {
+        const float blend = std::min((time - blendStart) / blendDuration, 1.f);
+        const float currentTime = std::fmod(time, current->maxTime);
+        const float previousTime = previous ? std::fmod(time, previous->maxTime) : 0.f;
+
+        for (std::size_t i = 0; i < pose.size(); ++i) {
+            const auto target = samplePose(current->bones[i], currentTime);
+            if (blend == 1.f) {
+                pose[i] = target;
+                continue;
+            }
+
+            const auto source = previous ? samplePose(previous->bones[i], previousTime) : interruptedPose[i];
+            pose[i] = {
+                math::lerp(source.translation, target.translation, blend),
+                math::slerp(source.rotation, target.rotation, blend),
+                math::lerp(source.scale, target.scale, blend),
+            };
+        }
+    }
+};
+
+void updateBones(std::vector<math::matrix4f>& bones, const GltfModel& model, const std::vector<BonePose>& pose) {
     for (std::size_t i = 0; i < bones.size(); ++i) {
-        const auto& track = animation.bones[i];
-        const auto local = math::translation(track.translation(time))
-            * math::rotation(track.rotation(time))
-            * math::scale(track.scale(time));
+        const auto& bone = pose[i];
+        const auto local = math::translation(bone.translation)
+            * math::rotation(bone.rotation)
+            * math::scale(bone.scale);
 
         const int parent = model.bones[i].parent;
         bones[i] = parent == -1 ? local : bones[parent] * local;
@@ -366,7 +420,12 @@ int main() try {
     if (inputModel.bones.size() > MAX_BONES)
         throw std::runtime_error("Too many bones");
 
-    const auto& animation = inputModel.animations.at("hip-hop");
+    const auto& animations = inputModel.animations;
+    AnimationPlayer player{
+        .current = &animations.at("hip-hop"),
+        .pose = std::vector<BonePose>(inputModel.bones.size())
+    };
+    player.update(0.f);
     std::vector<math::matrix4f> bones(inputModel.bones.size());
     WGPUBuffer bonesBuffer = createBuffer(app.device(), MAX_BONES * sizeof(math::matrix4f), WGPUBufferUsage_Uniform);
 
@@ -420,9 +479,11 @@ int main() try {
                 app.resize(event.window.data1, event.window.data2);
                 break;
             case SDL_EVENT_KEY_DOWN:
-                if (keydown.insert(event.key.key).second && event.key.key == SDLK_SPACE) {
-                    paused = !paused;
-                }
+                if (!keydown.insert(event.key.key).second) break;
+                if (event.key.key == SDLK_SPACE) paused = !paused;
+                if (event.key.key == SDLK_1) player.switchTo(animations.at("hip-hop"), time);
+                if (event.key.key == SDLK_2) player.switchTo(animations.at("rumba"), time);
+                if (event.key.key == SDLK_3) player.switchTo(animations.at("flair"), time);
                 break;
             case SDL_EVENT_KEY_UP:
                 keydown.erase(event.key.key);
@@ -463,7 +524,8 @@ int main() try {
         if (!paused)
             time += dt;
 
-        updateBones(bones, inputModel, animation, 0.f);
+        player.update(time);
+        updateBones(bones, inputModel, player.pose);
         wgpuQueueWriteBuffer(app.queue(), bonesBuffer, 0, bones.data(), bones.size() * sizeof(math::matrix4f));
 
         if (keydown.contains(SDLK_UP)) cameraDistance -= 3.f * dt;
