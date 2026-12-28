@@ -29,13 +29,20 @@ struct VertexOut {
 @group(0) @binding(1) var<uniform> lights: LightsUniforms;
 @group(1) @binding(0) var albedoTexture: texture_2d<f32>;
 @group(1) @binding(1) var linearSampler: sampler;
+@group(1) @binding(2) var<uniform> bones: array<mat4x4f, 128>;
 var<immediate> immediates: Immediates;
 
 @vertex
 fn vertexMain(in: VertexIn) -> VertexOut {
+    let average = in.weights.x * bones[in.joints.x]
+                + in.weights.y * bones[in.joints.y]
+                + in.weights.z * bones[in.joints.z]
+                + in.weights.w * bones[in.joints.w];
+    let transform = immediates.model * average;
+
     return VertexOut(
-        camera.viewProjection * immediates.model * vec4f(in.position, 1.0),
-        (immediates.model * vec4f(in.normal, 0.0)).xyz,
+        camera.viewProjection * transform * vec4f(in.position, 1.0),
+        (transform * vec4f(in.normal, 0.0)).xyz,
         in.texcoord
     );
 }

@@ -6,8 +6,10 @@
 
 #include <webgpu.h>
 
+#include <algorithm>
 #include <cassert>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -24,6 +26,7 @@
 #include <vector>
 
 static std::filesystem::path const projectRoot = PROJECT_ROOT;
+constexpr std::size_t MAX_BONES = 128;
 
 struct CameraUniforms
 {
@@ -123,7 +126,7 @@ WGPUBindGroup createUniformBindGroup(WGPUDevice device, WGPUBindGroupLayout bind
 }
 
 WGPUBindGroupLayout createTextureBindGroupLayout(WGPUDevice device) {
-    WGPUBindGroupLayoutEntry entries[2] = {WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    WGPUBindGroupLayoutEntry entries[3] = {WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,};
     entries[0].binding = 0;
     entries[0].visibility = WGPUShaderStage_Fragment;
     entries[0].texture.viewDimension = WGPUTextureViewDimension_2D;
@@ -131,6 +134,9 @@ WGPUBindGroupLayout createTextureBindGroupLayout(WGPUDevice device) {
     entries[1].binding = 1;
     entries[1].visibility = WGPUShaderStage_Fragment;
     entries[1].sampler.type = WGPUSamplerBindingType_Filtering;
+    entries[2].binding = 2;
+    entries[2].visibility = WGPUShaderStage_Vertex;
+    entries[2].buffer.type = WGPUBufferBindingType_Uniform;
 
     WGPUBindGroupLayoutDescriptor descriptor = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
     descriptor.entries = entries;
@@ -139,12 +145,15 @@ WGPUBindGroupLayout createTextureBindGroupLayout(WGPUDevice device) {
 }
 
 WGPUBindGroup createTextureBindGroup(WGPUDevice device, WGPUBindGroupLayout bindGroupLayout,
-        WGPUTextureView textureView, WGPUSampler sampler) {
-    WGPUBindGroupEntry entries[2] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
+        WGPUTextureView textureView, WGPUSampler sampler, WGPUBuffer bonesBuffer) {
+    WGPUBindGroupEntry entries[3] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT,};
     entries[0].binding = 0;
     entries[0].textureView = textureView;
     entries[1].binding = 1;
     entries[1].sampler = sampler;
+    entries[2].binding = 2;
+    entries[2].buffer = bonesBuffer;
+    entries[2].size = WGPU_WHOLE_SIZE;
 
     WGPUBindGroupDescriptor descriptor = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
     descriptor.layout = bindGroupLayout;
@@ -340,6 +349,11 @@ int main() try {
 
     auto const modelPath = projectRoot / "vampire/vampire.gltf";
     auto const inputModel = loadGltf(modelPath);
+    if (inputModel.bones.size() > MAX_BONES)
+        throw std::runtime_error("Too many bones");
+
+    std::vector<math::matrix4f> bones(inputModel.bones.size());
+    WGPUBuffer bonesBuffer = createBuffer(app.device(), MAX_BONES * sizeof(math::matrix4f), WGPUBufferUsage_Uniform);
 
     std::map<std::string, WGPUBindGroup> textureBindGroups;
     for (auto const & mesh : inputModel.meshes) {
@@ -351,7 +365,7 @@ int main() try {
 
             WGPUTexture texture = loadTexture(app.device(), app.queue(), modelPath.parent_path() / path);
             WGPUTextureView textureView = wgpuTextureCreateView(texture, nullptr);
-            textureBindGroups[path] = createTextureBindGroup(app.device(), textureBindGroupLayout, textureView, linearSampler);
+            textureBindGroups[path] = createTextureBindGroup(app.device(), textureBindGroupLayout, textureView, linearSampler, bonesBuffer);
             wgpuTextureViewRelease(textureView);
             wgpuTextureRelease(texture);
         }
@@ -433,6 +447,10 @@ int main() try {
         lastFrameStart = now;
         if (!paused)
             time += dt;
+
+        float const scale = 0.75f + std::cos(time) * 0.25f;
+        std::fill(bones.begin(), bones.end(), math::scale(math::vector3f{scale, scale, scale}));
+        wgpuQueueWriteBuffer(app.queue(), bonesBuffer, 0, bones.data(), bones.size() * sizeof(math::matrix4f));
 
         if (keydown.contains(SDLK_UP)) cameraDistance -= 3.f * dt;
         if (keydown.contains(SDLK_DOWN)) cameraDistance += 3.f * dt;
@@ -520,6 +538,7 @@ int main() try {
         wgpuBufferRelease(model.indexBuffer);
     }
     wgpuSamplerRelease(linearSampler);
+    wgpuBufferRelease(bonesBuffer);
     wgpuBindGroupRelease(uniformBindGroup);
     wgpuBufferRelease(cameraUniformBuffer);
     wgpuBufferRelease(lightsUniformBuffer);
