@@ -6,8 +6,10 @@
 
 #include <webgpu.h>
 
+#include <algorithm>
 #include <cassert>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -24,6 +26,7 @@
 #include <vector>
 
 static std::filesystem::path const projectRoot = PROJECT_ROOT;
+constexpr std::size_t MAX_BONES = 128;
 
 struct CameraUniforms
 {
@@ -123,7 +126,7 @@ WGPUBindGroup createUniformBindGroup(WGPUDevice device, WGPUBindGroupLayout bind
 }
 
 WGPUBindGroupLayout createTextureBindGroupLayout(WGPUDevice device) {
-    WGPUBindGroupLayoutEntry entries[2] = {WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    WGPUBindGroupLayoutEntry entries[3] = {WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,};
     entries[0].binding = 0;
     entries[0].visibility = WGPUShaderStage_Fragment;
     entries[0].texture.viewDimension = WGPUTextureViewDimension_2D;
@@ -131,6 +134,9 @@ WGPUBindGroupLayout createTextureBindGroupLayout(WGPUDevice device) {
     entries[1].binding = 1;
     entries[1].visibility = WGPUShaderStage_Fragment;
     entries[1].sampler.type = WGPUSamplerBindingType_Filtering;
+    entries[2].binding = 2;
+    entries[2].visibility = WGPUShaderStage_Vertex;
+    entries[2].buffer.type = WGPUBufferBindingType_Uniform;
 
     WGPUBindGroupLayoutDescriptor descriptor = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
     descriptor.entries = entries;
@@ -139,12 +145,15 @@ WGPUBindGroupLayout createTextureBindGroupLayout(WGPUDevice device) {
 }
 
 WGPUBindGroup createTextureBindGroup(WGPUDevice device, WGPUBindGroupLayout bindGroupLayout,
-        WGPUTextureView textureView, WGPUSampler sampler) {
-    WGPUBindGroupEntry entries[2] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
+        WGPUTextureView textureView, WGPUSampler sampler, WGPUBuffer bonesBuffer) {
+    WGPUBindGroupEntry entries[3] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT,};
     entries[0].binding = 0;
     entries[0].textureView = textureView;
     entries[1].binding = 1;
     entries[1].sampler = sampler;
+    entries[2].binding = 2;
+    entries[2].buffer = bonesBuffer;
+    entries[2].size = WGPU_WHOLE_SIZE;
 
     WGPUBindGroupDescriptor descriptor = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
     descriptor.layout = bindGroupLayout;
@@ -310,6 +319,74 @@ WGPURenderPipeline createPipeline(WGPUDevice device, WGPUShaderModule shaderModu
     return renderPipeline;
 }
 
+struct BonePose {
+    math::vector3f translation;
+    math::quaternionf rotation;
+    math::vector3f scale;
+};
+
+BonePose samplePose(const GltfModel::BoneAnimation& track, float time) {
+    return {track.translation(time), track.rotation(time), track.scale(time)};
+}
+
+struct AnimationPlayer {
+    static constexpr float blendDuration = 0.5f;
+    const GltfModel::Animation* current;
+    const GltfModel::Animation* previous = nullptr;
+    float blendStart = -blendDuration;
+    std::vector<BonePose> pose;
+    std::vector<BonePose> interruptedPose;
+
+    void switchTo(const GltfModel::Animation& next, float time) {
+        if (current == &next) return;
+
+        previous = current;
+        if (time - blendStart < blendDuration) {
+            interruptedPose = pose;
+            previous = nullptr;
+        }
+        current = &next;
+        blendStart = time;
+    }
+
+    void update(float time) {
+        const float blend = std::min((time - blendStart) / blendDuration, 1.f);
+        const float currentTime = std::fmod(time, current->maxTime);
+        const float previousTime = previous ? std::fmod(time, previous->maxTime) : 0.f;
+
+        for (std::size_t i = 0; i < pose.size(); ++i) {
+            const auto target = samplePose(current->bones[i], currentTime);
+            if (blend == 1.f) {
+                pose[i] = target;
+                continue;
+            }
+
+            const auto source = previous ? samplePose(previous->bones[i], previousTime) : interruptedPose[i];
+            pose[i] = {
+                math::lerp(source.translation, target.translation, blend),
+                math::slerp(source.rotation, target.rotation, blend),
+                math::lerp(source.scale, target.scale, blend),
+            };
+        }
+    }
+};
+
+void updateBones(std::vector<math::matrix4f>& bones, const GltfModel& model, const std::vector<BonePose>& pose) {
+    for (std::size_t i = 0; i < bones.size(); ++i) {
+        const auto& bone = pose[i];
+        const auto local = math::translation(bone.translation)
+            * math::rotation(bone.rotation)
+            * math::scale(bone.scale);
+
+        const int parent = model.bones[i].parent;
+        bones[i] = parent == -1 ? local : bones[parent] * local;
+    }
+
+    for (std::size_t i = 0; i < bones.size(); ++i) {
+        bones[i] = math::transpose(bones[i] * model.bones[i].inverseBindMatrix);
+    }
+}
+
 int main() try {
     WgpuApp app("Practice13", 1280, 720, false);
 
@@ -340,6 +417,17 @@ int main() try {
 
     auto const modelPath = projectRoot / "vampire/vampire.gltf";
     auto const inputModel = loadGltf(modelPath);
+    if (inputModel.bones.size() > MAX_BONES)
+        throw std::runtime_error("Too many bones");
+
+    const auto& animations = inputModel.animations;
+    AnimationPlayer player{
+        .current = &animations.at("hip-hop"),
+        .pose = std::vector<BonePose>(inputModel.bones.size())
+    };
+    player.update(0.f);
+    std::vector<math::matrix4f> bones(inputModel.bones.size());
+    WGPUBuffer bonesBuffer = createBuffer(app.device(), MAX_BONES * sizeof(math::matrix4f), WGPUBufferUsage_Uniform);
 
     std::map<std::string, WGPUBindGroup> textureBindGroups;
     for (auto const & mesh : inputModel.meshes) {
@@ -351,7 +439,7 @@ int main() try {
 
             WGPUTexture texture = loadTexture(app.device(), app.queue(), modelPath.parent_path() / path);
             WGPUTextureView textureView = wgpuTextureCreateView(texture, nullptr);
-            textureBindGroups[path] = createTextureBindGroup(app.device(), textureBindGroupLayout, textureView, linearSampler);
+            textureBindGroups[path] = createTextureBindGroup(app.device(), textureBindGroupLayout, textureView, linearSampler, bonesBuffer);
             wgpuTextureViewRelease(textureView);
             wgpuTextureRelease(texture);
         }
@@ -391,9 +479,11 @@ int main() try {
                 app.resize(event.window.data1, event.window.data2);
                 break;
             case SDL_EVENT_KEY_DOWN:
-                if (keydown.insert(event.key.key).second && event.key.key == SDLK_SPACE) {
-                    paused = !paused;
-                }
+                if (!keydown.insert(event.key.key).second) break;
+                if (event.key.key == SDLK_SPACE) paused = !paused;
+                if (event.key.key == SDLK_1) player.switchTo(animations.at("hip-hop"), time);
+                if (event.key.key == SDLK_2) player.switchTo(animations.at("rumba"), time);
+                if (event.key.key == SDLK_3) player.switchTo(animations.at("flair"), time);
                 break;
             case SDL_EVENT_KEY_UP:
                 keydown.erase(event.key.key);
@@ -433,6 +523,10 @@ int main() try {
         lastFrameStart = now;
         if (!paused)
             time += dt;
+
+        player.update(time);
+        updateBones(bones, inputModel, player.pose);
+        wgpuQueueWriteBuffer(app.queue(), bonesBuffer, 0, bones.data(), bones.size() * sizeof(math::matrix4f));
 
         if (keydown.contains(SDLK_UP)) cameraDistance -= 3.f * dt;
         if (keydown.contains(SDLK_DOWN)) cameraDistance += 3.f * dt;
@@ -478,7 +572,7 @@ int main() try {
 
         wgpuRenderPassEncoderSetBindGroup(renderPass, 0, uniformBindGroup, 0, nullptr);
         Immediates const immediates {
-            .modelTranspose = math::matrix4f::identity(),
+            .modelTranspose = math::scale(math::vector3f{0.01f, 0.01f, 0.01f}),
         };
         auto drawModels = [&](bool transparent) {
             wgpuRenderPassEncoderSetPipeline(renderPass, transparent ? transparentPipeline : opaquePipeline);
@@ -520,6 +614,7 @@ int main() try {
         wgpuBufferRelease(model.indexBuffer);
     }
     wgpuSamplerRelease(linearSampler);
+    wgpuBufferRelease(bonesBuffer);
     wgpuBindGroupRelease(uniformBindGroup);
     wgpuBufferRelease(cameraUniformBuffer);
     wgpuBufferRelease(lightsUniformBuffer);
