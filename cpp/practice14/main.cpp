@@ -1,3 +1,5 @@
+#include "timestamp_queries.hpp"
+
 #include <wgpu_app.hpp>
 #include <file_utils.hpp>
 #include <gltf_loader.hpp>
@@ -318,6 +320,7 @@ WGPURenderPipeline createPipeline(WGPUDevice device, WGPUShaderModule shaderModu
 
 int main() try {
     WgpuApp app("Practice14", 1280, 720, false);
+    QueryPool queryPool{app.device(), app.queue()};
 
     WGPUBindGroupLayout uniformBindGroupLayout = createUniformBindGroupLayout(app.device());
     WGPUBindGroupLayout textureBindGroupLayout = createTextureBindGroupLayout(app.device());
@@ -396,6 +399,8 @@ int main() try {
         if (!surfaceTexture)
             continue;
 
+        auto& query = queryPool.acquire();
+
         if (!depthBuffer || wgpuTextureGetWidth(depthBuffer) != app.width() || wgpuTextureGetHeight(depthBuffer) != app.height()) {
             if (depthBufferView) wgpuTextureViewRelease(depthBufferView);
             if (depthBuffer) wgpuTextureRelease(depthBuffer);
@@ -456,6 +461,7 @@ int main() try {
         depthStencilAttachment.depthReadOnly = WGPU_FALSE;
 
         WGPURenderPassDescriptor renderPassDescriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+        renderPassDescriptor.timestampWrites = &query.timestamps;
         renderPassDescriptor.colorAttachmentCount = 1;
         renderPassDescriptor.colorAttachments = &colorAttachment;
         renderPassDescriptor.depthStencilAttachment = &depthStencilAttachment;
@@ -475,11 +481,13 @@ int main() try {
 
         wgpuRenderPassEncoderEnd(renderPass);
         wgpuRenderPassEncoderRelease(renderPass);
+        query.resolve(encoder);
 
         WGPUCommandBuffer commandBuffer = wgpuCommandEncoderFinish(encoder, nullptr);
         wgpuCommandEncoderRelease(encoder);
 
         wgpuQueueSubmit(app.queue(), 1, &commandBuffer);
+        query.read();
         wgpuCommandBufferRelease(commandBuffer);
         wgpuSurfacePresent(app.surface());
 
