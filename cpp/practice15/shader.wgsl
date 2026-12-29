@@ -39,6 +39,10 @@ fn fragmentMain(in: VertexOut) -> @location(0) vec4f {
     let distance = immediates.sdfScale * (median(msdf) - 0.5);
     let gradient = vec2f(dpdx(distance), dpdy(distance));
     let edgeWidth = max(length(gradient) / sqrt(2.0), 1e-6);
-    let alpha = smoothstep(-edgeWidth, edgeWidth, distance);
-    return vec4f(0.0, 0.0, 0.0, alpha);
+
+    let outlineWidth = 0.8;
+    let outlineColor = vec3f(1.0, 0.92, 0.0);
+    let outline = smoothstep(-edgeWidth, edgeWidth, distance + outlineWidth);
+    let fill = smoothstep(-edgeWidth, edgeWidth, distance);
+    return vec4f(outlineColor * (1.0 - fill), outline);
 }
