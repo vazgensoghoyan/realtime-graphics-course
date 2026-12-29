@@ -1,3 +1,5 @@
+#include "timestamp_queries.hpp"
+
 #include <wgpu_app.hpp>
 #include <file_utils.hpp>
 #include <gltf_loader.hpp>
@@ -6,6 +8,7 @@
 
 #include <wgpu.h>
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <chrono>
@@ -25,6 +28,9 @@
 
 static std::filesystem::path const projectRoot = PROJECT_ROOT;
 
+constexpr std::size_t LOD_COUNT = 6;
+constexpr float LOD_STEP = 3.f;
+
 struct CameraUniforms
 {
     math::matrix4f viewProjectionTranspose;
@@ -34,11 +40,6 @@ struct LightsUniforms
 {
     math::vector3f lightDirection;
     float padding = 0.f;
-};
-
-struct Immediates
-{
-    math::matrix4f modelTranspose;
 };
 
 struct Vertex
@@ -54,6 +55,12 @@ struct Model
     WGPUBuffer indexBuffer;
     WGPUIndexFormat indexFormat;
     std::uint32_t indexCount;
+    float radius;
+};
+
+struct InstanceGroup {
+    std::vector<math::vector3f> positions;
+    WGPUBuffer buffer;
 };
 
 std::array<math::vector4f, 6> frustumPlanes(math::matrix4f const & viewProjection) {
@@ -72,6 +79,16 @@ std::array<math::vector4f, 6> frustumPlanes(math::matrix4f const & viewProjectio
         plane /= math::length(math::head<3>(plane));
     }
     return planes;
+}
+
+bool isVisible(const std::array<math::vector4f, 6>& planes, const math::vector3f& position, float radius) {
+    const auto center = math::append_one(position);
+    for (const auto& plane : planes) {
+        if (math::dot(plane, center) > radius) {
+            return false;
+        }
+    }
+    return true;
 }
 
 WGPUShaderModule createShaderModule(WGPUDevice device, std::filesystem::path const & path) {
@@ -238,6 +255,11 @@ Model createModel(WGPUDevice device, WGPUQueue queue, GltfModel const & inputMod
     copyAttribute(primitive.normal, &Vertex::normal, ComponentType::Float32, 3);
     copyAttribute(primitive.texcoord, &Vertex::texcoord, ComponentType::Float32, 2);
 
+    float radius = 0.f;
+    for (const auto& vertex : vertices) {
+        math::make_max(radius, math::length(vertex.position));
+    }
+
     auto const & indices = primitive.indices;
     WGPUIndexFormat const format = indexFormat(indices);
     std::size_t const indexSize = format == WGPUIndexFormat_Uint16 ? sizeof(std::uint16_t) : sizeof(std::uint32_t);
@@ -254,6 +276,7 @@ Model createModel(WGPUDevice device, WGPUQueue queue, GltfModel const & inputMod
         .indexBuffer = loadBuffer(device, queue, indexData, WGPUBufferUsage_Index),
         .indexFormat = format,
         .indexCount = indices.count,
+        .radius = radius,
     };
 }
 
@@ -263,7 +286,6 @@ WGPURenderPipeline createPipeline(WGPUDevice device, WGPUShaderModule shaderModu
     WGPUPipelineLayoutDescriptor pipelineLayoutDescriptor = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
     pipelineLayoutDescriptor.bindGroupLayouts = bindGroupLayouts;
     pipelineLayoutDescriptor.bindGroupLayoutCount = std::size(bindGroupLayouts);
-    pipelineLayoutDescriptor.immediateSize = sizeof(Immediates);
     WGPUPipelineLayout pipelineLayout = wgpuDeviceCreatePipelineLayout(device, &pipelineLayoutDescriptor);
 
     WGPUVertexAttribute attributes[3] = {
@@ -279,11 +301,19 @@ WGPURenderPipeline createPipeline(WGPUDevice device, WGPUShaderModule shaderModu
     attributes[2].shaderLocation = 2;
     attributes[2].format = WGPUVertexFormat_Float32x2;
 
-    WGPUVertexBufferLayout vertexBufferLayout = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
-    vertexBufferLayout.arrayStride = sizeof(Vertex);
-    vertexBufferLayout.attributeCount = std::size(attributes);
-    vertexBufferLayout.attributes = attributes;
-    vertexBufferLayout.stepMode = WGPUVertexStepMode_Vertex;
+    WGPUVertexAttribute instancePosition = WGPU_VERTEX_ATTRIBUTE_INIT;
+    instancePosition.shaderLocation = 3;
+    instancePosition.format = WGPUVertexFormat_Float32x3;
+
+    WGPUVertexBufferLayout layouts[2] = {WGPU_VERTEX_BUFFER_LAYOUT_INIT, WGPU_VERTEX_BUFFER_LAYOUT_INIT,};
+    layouts[0].arrayStride = sizeof(Vertex);
+    layouts[0].attributeCount = std::size(attributes);
+    layouts[0].attributes = attributes;
+    layouts[0].stepMode = WGPUVertexStepMode_Vertex;
+    layouts[1].arrayStride = sizeof(math::vector3f);
+    layouts[1].attributeCount = 1;
+    layouts[1].attributes = &instancePosition;
+    layouts[1].stepMode = WGPUVertexStepMode_Instance;
 
     WGPUColorTargetState colorTargetState = WGPU_COLOR_TARGET_STATE_INIT;
     colorTargetState.format = surfaceFormat;
@@ -304,8 +334,8 @@ WGPURenderPipeline createPipeline(WGPUDevice device, WGPUShaderModule shaderModu
     renderPipelineDescriptor.layout = pipelineLayout;
     renderPipelineDescriptor.vertex.module = shaderModule;
     renderPipelineDescriptor.vertex.entryPoint = {"vertexMain", WGPU_STRLEN};
-    renderPipelineDescriptor.vertex.buffers = &vertexBufferLayout;
-    renderPipelineDescriptor.vertex.bufferCount = 1;
+    renderPipelineDescriptor.vertex.buffers = layouts;
+    renderPipelineDescriptor.vertex.bufferCount = std::size(layouts);
     renderPipelineDescriptor.primitive.topology = WGPUPrimitiveTopology_TriangleList;
     renderPipelineDescriptor.primitive.cullMode = WGPUCullMode_None;
     renderPipelineDescriptor.fragment = &fragmentState;
@@ -318,6 +348,7 @@ WGPURenderPipeline createPipeline(WGPUDevice device, WGPUShaderModule shaderModu
 
 int main() try {
     WgpuApp app("Practice14", 1280, 720, false);
+    QueryPool queryPool{app.device(), app.queue()};
 
     WGPUBindGroupLayout uniformBindGroupLayout = createUniformBindGroupLayout(app.device());
     WGPUBindGroupLayout textureBindGroupLayout = createTextureBindGroupLayout(app.device());
@@ -358,6 +389,13 @@ int main() try {
         models.push_back(createModel(app.device(), app.queue(), inputModel, mesh.primitives.at(0)));
     }
 
+    assert(models.size() == LOD_COUNT);
+    std::array<InstanceGroup, LOD_COUNT> groups;
+    for (auto& group : groups) {
+        group.positions.reserve(1024);
+        group.buffer = createBuffer(app.device(), 1024 * sizeof(math::vector3f), WGPUBufferUsage_Vertex);
+    }
+
     WGPUTexture depthBuffer = nullptr;
     WGPUTextureView depthBufferView = nullptr;
 
@@ -395,6 +433,8 @@ int main() try {
         std::optional<WGPUSurfaceTexture> surfaceTexture = app.beginFrame();
         if (!surfaceTexture)
             continue;
+
+        auto& query = queryPool.acquire();
 
         if (!depthBuffer || wgpuTextureGetWidth(depthBuffer) != app.width() || wgpuTextureGetHeight(depthBuffer) != app.height()) {
             if (depthBufferView) wgpuTextureViewRelease(depthBufferView);
@@ -434,6 +474,30 @@ int main() try {
         math::matrix4f const projection = math::perspective(std::numbers::pi_v<float> / 2.f,
             app.width() * 1.f / app.height(), 0.1f, 100.f);
         math::matrix4f const viewProjection = projection * view;
+
+        const auto planes = frustumPlanes(viewProjection);
+        for (auto& group : groups) group.positions.clear();
+
+        for (int x = -16; x < 16; ++x) {
+            for (int z = -16; z < 16; ++z) {
+                const math::vector3f position{float(x), 0.f, float(z)};
+                if (!isVisible(planes, position, models[0].radius)) continue;
+
+                const float distance = math::length(position - cameraPosition);
+                const auto lod = std::min(std::size_t(distance / LOD_STEP), LOD_COUNT - 1);
+                groups[lod].positions.push_back(position);
+            }
+        }
+
+        for (std::size_t lod = 0; lod < LOD_COUNT; ++lod) {
+            const auto& group = groups[lod];
+            std::cout << "LOD " << lod << ": " << group.positions.size() << " instances\n";
+            if (group.positions.empty()) continue;
+
+            wgpuQueueWriteBuffer(app.queue(), group.buffer, 0, group.positions.data(),
+                group.positions.size() * sizeof(math::vector3f));
+        }
+
         CameraUniforms const cameraUniforms {
             .viewProjectionTranspose = math::transpose(viewProjection),
         };
@@ -456,6 +520,7 @@ int main() try {
         depthStencilAttachment.depthReadOnly = WGPU_FALSE;
 
         WGPURenderPassDescriptor renderPassDescriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+        renderPassDescriptor.timestampWrites = &query.timestamps;
         renderPassDescriptor.colorAttachmentCount = 1;
         renderPassDescriptor.colorAttachments = &colorAttachment;
         renderPassDescriptor.depthStencilAttachment = &depthStencilAttachment;
@@ -464,22 +529,27 @@ int main() try {
         wgpuRenderPassEncoderSetPipeline(renderPass, pipeline);
         wgpuRenderPassEncoderSetBindGroup(renderPass, 0, uniformBindGroup, 0, nullptr);
         wgpuRenderPassEncoderSetBindGroup(renderPass, 1, textureBindGroup, 0, nullptr);
-        Immediates const immediates {
-            .modelTranspose = math::matrix4f::identity(),
-        };
-        wgpuRenderPassEncoderSetImmediates(renderPass, 0, &immediates, sizeof(immediates));
-        auto const & model = models[0];
-        wgpuRenderPassEncoderSetVertexBuffer(renderPass, 0, model.vertexBuffer, 0, WGPU_WHOLE_SIZE);
-        wgpuRenderPassEncoderSetIndexBuffer(renderPass, model.indexBuffer, model.indexFormat, 0, WGPU_WHOLE_SIZE);
-        wgpuRenderPassEncoderDrawIndexed(renderPass, model.indexCount, 1, 0, 0, 0);
+
+        for (std::size_t lod = 0; lod < LOD_COUNT; ++lod) {
+            const auto& group = groups[lod];
+            if (group.positions.empty()) continue;
+
+            const auto& model = models[lod];
+            wgpuRenderPassEncoderSetVertexBuffer(renderPass, 0, model.vertexBuffer, 0, WGPU_WHOLE_SIZE);
+            wgpuRenderPassEncoderSetVertexBuffer(renderPass, 1, group.buffer, 0, WGPU_WHOLE_SIZE);
+            wgpuRenderPassEncoderSetIndexBuffer(renderPass, model.indexBuffer, model.indexFormat, 0, WGPU_WHOLE_SIZE);
+            wgpuRenderPassEncoderDrawIndexed(renderPass, model.indexCount, group.positions.size(), 0, 0, 0);
+        }
 
         wgpuRenderPassEncoderEnd(renderPass);
         wgpuRenderPassEncoderRelease(renderPass);
+        query.resolve(encoder);
 
         WGPUCommandBuffer commandBuffer = wgpuCommandEncoderFinish(encoder, nullptr);
         wgpuCommandEncoderRelease(encoder);
 
         wgpuQueueSubmit(app.queue(), 1, &commandBuffer);
+        query.read();
         wgpuCommandBufferRelease(commandBuffer);
         wgpuSurfacePresent(app.surface());
 
@@ -491,6 +561,9 @@ int main() try {
     if (depthBuffer) wgpuTextureRelease(depthBuffer);
     wgpuRenderPipelineRelease(pipeline);
     wgpuBindGroupRelease(textureBindGroup);
+    for (const auto& group : groups) {
+        wgpuBufferRelease(group.buffer);
+    }
     for (auto const & model : models) {
         wgpuBufferRelease(model.vertexBuffer);
         wgpuBufferRelease(model.indexBuffer);
