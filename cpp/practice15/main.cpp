@@ -2,6 +2,7 @@
 #include <file_utils.hpp>
 #include <image_utils.hpp>
 #include <msdf_loader.hpp>
+#include <math/affine.hpp>
 #include <math/aliases.hpp>
 #include <math/projection.hpp>
 
@@ -201,6 +202,18 @@ std::vector<Vertex> buildTextVertices(const std::string& text, const MsdfFont& f
     return vertices;
 }
 
+math::vector2f findTextCenter(const std::vector<Vertex>& vertices) {
+    if (vertices.empty())
+        return {};
+
+    auto bounds = math::box2f::null();
+    for (const auto& vertex : vertices) {
+        bounds |= vertex.position;
+    }
+
+    return math::center(bounds);
+}
+
 std::uint32_t uploadVertices(WGPUDevice device, WGPUQueue queue, WGPUBuffer& buffer, const std::vector<Vertex>& vertices) {
     if (vertices.empty())
         return 0;
@@ -251,6 +264,7 @@ int main() try {
     WGPUBindGroup bindGroup = createBindGroup(app.device(), bindGroupLayout, textureView, linearSampler);
 
     std::string text = "Hello, world!";
+    math::vector2f textCenter{};
     bool textChanged = true;
     app.startTextInput();
 
@@ -289,6 +303,7 @@ int main() try {
 
         if (textChanged) {
             const auto vertices = buildTextVertices(text, font, atlasSize);
+            textCenter = findTextCenter(vertices);
             vertexCount = uploadVertices(app.device(), app.queue(), vertexBuffer, vertices);
             textChanged = false;
         }
@@ -310,7 +325,11 @@ int main() try {
         wgpuRenderPassEncoderSetPipeline(renderPass, renderPipeline);
         wgpuRenderPassEncoderSetBindGroup(renderPass, 0, bindGroup, 0, nullptr);
 
-        const auto transform = math::orthographic(0.f, float(app.width()), float(app.height()), 0.f, 0.f, 1.f);
+        const float halfWidth = app.width() / 2.f;
+        const float halfHeight = app.height() / 2.f;
+        const auto projection = math::orthographic(-halfWidth, halfWidth, halfHeight, -halfHeight, 0.f, 1.f);
+        const auto transform = projection * math::translation(-math::append_zero(textCenter));
+
         const Immediates immediates{math::transpose(transform), font.sdfScale};
         wgpuRenderPassEncoderSetImmediates(renderPass, 0, &immediates, sizeof(immediates));
 
