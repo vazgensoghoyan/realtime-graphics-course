@@ -38,11 +38,6 @@ struct LightsUniforms
     float padding = 0.f;
 };
 
-struct Immediates
-{
-    math::matrix4f modelTranspose;
-};
-
 struct Vertex
 {
     math::vector3f position;
@@ -265,7 +260,6 @@ WGPURenderPipeline createPipeline(WGPUDevice device, WGPUShaderModule shaderModu
     WGPUPipelineLayoutDescriptor pipelineLayoutDescriptor = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
     pipelineLayoutDescriptor.bindGroupLayouts = bindGroupLayouts;
     pipelineLayoutDescriptor.bindGroupLayoutCount = std::size(bindGroupLayouts);
-    pipelineLayoutDescriptor.immediateSize = sizeof(Immediates);
     WGPUPipelineLayout pipelineLayout = wgpuDeviceCreatePipelineLayout(device, &pipelineLayoutDescriptor);
 
     WGPUVertexAttribute attributes[3] = {
@@ -281,11 +275,19 @@ WGPURenderPipeline createPipeline(WGPUDevice device, WGPUShaderModule shaderModu
     attributes[2].shaderLocation = 2;
     attributes[2].format = WGPUVertexFormat_Float32x2;
 
-    WGPUVertexBufferLayout vertexBufferLayout = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
-    vertexBufferLayout.arrayStride = sizeof(Vertex);
-    vertexBufferLayout.attributeCount = std::size(attributes);
-    vertexBufferLayout.attributes = attributes;
-    vertexBufferLayout.stepMode = WGPUVertexStepMode_Vertex;
+    WGPUVertexAttribute instancePosition = WGPU_VERTEX_ATTRIBUTE_INIT;
+    instancePosition.shaderLocation = 3;
+    instancePosition.format = WGPUVertexFormat_Float32x3;
+
+    WGPUVertexBufferLayout layouts[2] = {WGPU_VERTEX_BUFFER_LAYOUT_INIT, WGPU_VERTEX_BUFFER_LAYOUT_INIT,};
+    layouts[0].arrayStride = sizeof(Vertex);
+    layouts[0].attributeCount = std::size(attributes);
+    layouts[0].attributes = attributes;
+    layouts[0].stepMode = WGPUVertexStepMode_Vertex;
+    layouts[1].arrayStride = sizeof(math::vector3f);
+    layouts[1].attributeCount = 1;
+    layouts[1].attributes = &instancePosition;
+    layouts[1].stepMode = WGPUVertexStepMode_Instance;
 
     WGPUColorTargetState colorTargetState = WGPU_COLOR_TARGET_STATE_INIT;
     colorTargetState.format = surfaceFormat;
@@ -306,8 +308,8 @@ WGPURenderPipeline createPipeline(WGPUDevice device, WGPUShaderModule shaderModu
     renderPipelineDescriptor.layout = pipelineLayout;
     renderPipelineDescriptor.vertex.module = shaderModule;
     renderPipelineDescriptor.vertex.entryPoint = {"vertexMain", WGPU_STRLEN};
-    renderPipelineDescriptor.vertex.buffers = &vertexBufferLayout;
-    renderPipelineDescriptor.vertex.bufferCount = 1;
+    renderPipelineDescriptor.vertex.buffers = layouts;
+    renderPipelineDescriptor.vertex.bufferCount = std::size(layouts);
     renderPipelineDescriptor.primitive.topology = WGPUPrimitiveTopology_TriangleList;
     renderPipelineDescriptor.primitive.cullMode = WGPUCullMode_None;
     renderPipelineDescriptor.fragment = &fragmentState;
@@ -360,6 +362,15 @@ int main() try {
         assert(mesh.primitives.size() == 1);
         models.push_back(createModel(app.device(), app.queue(), inputModel, mesh.primitives.at(0)));
     }
+
+    std::vector<math::vector3f> positions;
+    positions.reserve(1024);
+    for (int x = -16; x < 16; ++x) {
+        for (int z = -16; z < 16; ++z) {
+            positions.push_back({float(x), 0.f, float(z)});
+        }
+    }
+    WGPUBuffer instanceBuffer = loadBuffer(app.device(), app.queue(), positions, WGPUBufferUsage_Vertex);
 
     WGPUTexture depthBuffer = nullptr;
     WGPUTextureView depthBufferView = nullptr;
@@ -473,16 +484,9 @@ int main() try {
 
         auto const & model = models[0];
         wgpuRenderPassEncoderSetVertexBuffer(renderPass, 0, model.vertexBuffer, 0, WGPU_WHOLE_SIZE);
+        wgpuRenderPassEncoderSetVertexBuffer(renderPass, 1, instanceBuffer, 0, WGPU_WHOLE_SIZE);
         wgpuRenderPassEncoderSetIndexBuffer(renderPass, model.indexBuffer, model.indexFormat, 0, WGPU_WHOLE_SIZE);
-
-        for (int x = -16; x < 16; ++x) {
-            for (int z = -16; z < 16; ++z) {
-                const math::vector3f position{float(x), 0.f, float(z)};
-                const Immediates immediates{math::transpose(math::translation(position))};
-                wgpuRenderPassEncoderSetImmediates(renderPass, 0, &immediates, sizeof(immediates));
-                wgpuRenderPassEncoderDrawIndexed(renderPass, model.indexCount, 1, 0, 0, 0);
-            }
-        }
+        wgpuRenderPassEncoderDrawIndexed(renderPass, model.indexCount, positions.size(), 0, 0, 0);
 
         wgpuRenderPassEncoderEnd(renderPass);
         wgpuRenderPassEncoderRelease(renderPass);
@@ -504,6 +508,7 @@ int main() try {
     if (depthBuffer) wgpuTextureRelease(depthBuffer);
     wgpuRenderPipelineRelease(pipeline);
     wgpuBindGroupRelease(textureBindGroup);
+    wgpuBufferRelease(instanceBuffer);
     for (auto const & model : models) {
         wgpuBufferRelease(model.vertexBuffer);
         wgpuBufferRelease(model.indexBuffer);
