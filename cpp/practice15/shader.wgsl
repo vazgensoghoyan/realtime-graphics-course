@@ -37,6 +37,8 @@ fn median(v: vec3f) -> f32 {
 fn fragmentMain(in: VertexOut) -> @location(0) vec4f {
     let msdf = textureSample(fontTexture, linearSampler, in.texcoord).rgb;
     let distance = immediates.sdfScale * (median(msdf) - 0.5);
-    let alpha = smoothstep(-0.5, 0.5, distance);
+    let gradient = vec2f(dpdx(distance), dpdy(distance));
+    let edgeWidth = max(length(gradient) / sqrt(2.0), 1e-6);
+    let alpha = smoothstep(-edgeWidth, edgeWidth, distance);
     return vec4f(0.0, 0.0, 0.0, alpha);
 }

@@ -328,7 +328,9 @@ int main() try {
         const float halfWidth = app.width() / 2.f;
         const float halfHeight = app.height() / 2.f;
         const auto projection = math::orthographic(-halfWidth, halfWidth, halfHeight, -halfHeight, 0.f, 1.f);
-        const auto transform = projection * math::translation(-math::append_zero(textCenter));
+        const auto transform = projection
+            * math::scale(math::vector3f{5.f, 5.f, 1.f})
+            * math::translation(-math::append_zero(textCenter));
 
         const Immediates immediates{math::transpose(transform), font.sdfScale};
         wgpuRenderPassEncoderSetImmediates(renderPass, 0, &immediates, sizeof(immediates));
