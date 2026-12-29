@@ -8,6 +8,7 @@
 
 #include <wgpu.h>
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <chrono>
@@ -26,6 +27,9 @@
 #include <vector>
 
 static std::filesystem::path const projectRoot = PROJECT_ROOT;
+
+constexpr std::size_t LOD_COUNT = 6;
+constexpr float LOD_STEP = 3.f;
 
 struct CameraUniforms
 {
@@ -52,6 +56,11 @@ struct Model
     WGPUIndexFormat indexFormat;
     std::uint32_t indexCount;
     float radius;
+};
+
+struct InstanceGroup {
+    std::vector<math::vector3f> positions;
+    WGPUBuffer buffer;
 };
 
 std::array<math::vector4f, 6> frustumPlanes(math::matrix4f const & viewProjection) {
@@ -380,10 +389,12 @@ int main() try {
         models.push_back(createModel(app.device(), app.queue(), inputModel, mesh.primitives.at(0)));
     }
 
-    const auto& model = models[0];
-    std::vector<math::vector3f> positions;
-    positions.reserve(1024);
-    WGPUBuffer instanceBuffer = createBuffer(app.device(), 1024 * sizeof(math::vector3f), WGPUBufferUsage_Vertex);
+    assert(models.size() == LOD_COUNT);
+    std::array<InstanceGroup, LOD_COUNT> groups;
+    for (auto& group : groups) {
+        group.positions.reserve(1024);
+        group.buffer = createBuffer(app.device(), 1024 * sizeof(math::vector3f), WGPUBufferUsage_Vertex);
+    }
 
     WGPUTexture depthBuffer = nullptr;
     WGPUTextureView depthBufferView = nullptr;
@@ -465,19 +476,26 @@ int main() try {
         math::matrix4f const viewProjection = projection * view;
 
         const auto planes = frustumPlanes(viewProjection);
-        positions.clear();
+        for (auto& group : groups) group.positions.clear();
+
         for (int x = -16; x < 16; ++x) {
             for (int z = -16; z < 16; ++z) {
                 const math::vector3f position{float(x), 0.f, float(z)};
-                if (isVisible(planes, position, model.radius)) {
-                    positions.push_back(position);
-                }
+                if (!isVisible(planes, position, models[0].radius)) continue;
+
+                const float distance = math::length(position - cameraPosition);
+                const auto lod = std::min(std::size_t(distance / LOD_STEP), LOD_COUNT - 1);
+                groups[lod].positions.push_back(position);
             }
         }
 
-        std::cout << "visible instances: " << positions.size() << '\n';
-        if (!positions.empty()) {
-            wgpuQueueWriteBuffer(app.queue(), instanceBuffer, 0, positions.data(), positions.size() * sizeof(math::vector3f));
+        for (std::size_t lod = 0; lod < LOD_COUNT; ++lod) {
+            const auto& group = groups[lod];
+            std::cout << "LOD " << lod << ": " << group.positions.size() << " instances\n";
+            if (group.positions.empty()) continue;
+
+            wgpuQueueWriteBuffer(app.queue(), group.buffer, 0, group.positions.data(),
+                group.positions.size() * sizeof(math::vector3f));
         }
 
         CameraUniforms const cameraUniforms {
@@ -512,10 +530,16 @@ int main() try {
         wgpuRenderPassEncoderSetBindGroup(renderPass, 0, uniformBindGroup, 0, nullptr);
         wgpuRenderPassEncoderSetBindGroup(renderPass, 1, textureBindGroup, 0, nullptr);
 
-        wgpuRenderPassEncoderSetVertexBuffer(renderPass, 0, model.vertexBuffer, 0, WGPU_WHOLE_SIZE);
-        wgpuRenderPassEncoderSetVertexBuffer(renderPass, 1, instanceBuffer, 0, WGPU_WHOLE_SIZE);
-        wgpuRenderPassEncoderSetIndexBuffer(renderPass, model.indexBuffer, model.indexFormat, 0, WGPU_WHOLE_SIZE);
-        wgpuRenderPassEncoderDrawIndexed(renderPass, model.indexCount, positions.size(), 0, 0, 0);
+        for (std::size_t lod = 0; lod < LOD_COUNT; ++lod) {
+            const auto& group = groups[lod];
+            if (group.positions.empty()) continue;
+
+            const auto& model = models[lod];
+            wgpuRenderPassEncoderSetVertexBuffer(renderPass, 0, model.vertexBuffer, 0, WGPU_WHOLE_SIZE);
+            wgpuRenderPassEncoderSetVertexBuffer(renderPass, 1, group.buffer, 0, WGPU_WHOLE_SIZE);
+            wgpuRenderPassEncoderSetIndexBuffer(renderPass, model.indexBuffer, model.indexFormat, 0, WGPU_WHOLE_SIZE);
+            wgpuRenderPassEncoderDrawIndexed(renderPass, model.indexCount, group.positions.size(), 0, 0, 0);
+        }
 
         wgpuRenderPassEncoderEnd(renderPass);
         wgpuRenderPassEncoderRelease(renderPass);
@@ -537,7 +561,9 @@ int main() try {
     if (depthBuffer) wgpuTextureRelease(depthBuffer);
     wgpuRenderPipelineRelease(pipeline);
     wgpuBindGroupRelease(textureBindGroup);
-    wgpuBufferRelease(instanceBuffer);
+    for (const auto& group : groups) {
+        wgpuBufferRelease(group.buffer);
+    }
     for (auto const & model : models) {
         wgpuBufferRelease(model.vertexBuffer);
         wgpuBufferRelease(model.indexBuffer);
