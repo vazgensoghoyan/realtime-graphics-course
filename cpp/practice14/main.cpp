@@ -470,14 +470,19 @@ int main() try {
         wgpuRenderPassEncoderSetPipeline(renderPass, pipeline);
         wgpuRenderPassEncoderSetBindGroup(renderPass, 0, uniformBindGroup, 0, nullptr);
         wgpuRenderPassEncoderSetBindGroup(renderPass, 1, textureBindGroup, 0, nullptr);
-        Immediates const immediates {
-            .modelTranspose = math::matrix4f::identity(),
-        };
-        wgpuRenderPassEncoderSetImmediates(renderPass, 0, &immediates, sizeof(immediates));
+
         auto const & model = models[0];
         wgpuRenderPassEncoderSetVertexBuffer(renderPass, 0, model.vertexBuffer, 0, WGPU_WHOLE_SIZE);
         wgpuRenderPassEncoderSetIndexBuffer(renderPass, model.indexBuffer, model.indexFormat, 0, WGPU_WHOLE_SIZE);
-        wgpuRenderPassEncoderDrawIndexed(renderPass, model.indexCount, 1, 0, 0, 0);
+
+        for (int x = -16; x < 16; ++x) {
+            for (int z = -16; z < 16; ++z) {
+                const math::vector3f position{float(x), 0.f, float(z)};
+                const Immediates immediates{math::transpose(math::translation(position))};
+                wgpuRenderPassEncoderSetImmediates(renderPass, 0, &immediates, sizeof(immediates));
+                wgpuRenderPassEncoderDrawIndexed(renderPass, model.indexCount, 1, 0, 0, 0);
+            }
+        }
 
         wgpuRenderPassEncoderEnd(renderPass);
         wgpuRenderPassEncoderRelease(renderPass);
