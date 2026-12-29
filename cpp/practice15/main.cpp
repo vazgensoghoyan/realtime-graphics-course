@@ -3,9 +3,11 @@
 #include <image_utils.hpp>
 #include <msdf_loader.hpp>
 #include <math/aliases.hpp>
+#include <math/projection.hpp>
 
 #include <webgpu.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
@@ -17,6 +19,11 @@
 #include <vector>
 
 static std::filesystem::path const projectRoot = PROJECT_ROOT;
+
+struct Vertex {
+    math::vector2f position;
+    math::vector2f texcoord;
+};
 
 WGPUShaderModule createShaderModule(WGPUDevice device, std::filesystem::path const & path) {
     auto const source = loadFile(path);
@@ -110,6 +117,19 @@ WGPURenderPipeline createPipeline(WGPUDevice device, WGPUShaderModule shaderModu
     pipelineLayoutDescriptor.immediateSize = sizeof(math::matrix4f);
     WGPUPipelineLayout pipelineLayout = wgpuDeviceCreatePipelineLayout(device, &pipelineLayoutDescriptor);
 
+    WGPUVertexAttribute attributes[] = {WGPU_VERTEX_ATTRIBUTE_INIT, WGPU_VERTEX_ATTRIBUTE_INIT,};
+    attributes[0].format = WGPUVertexFormat_Float32x2;
+    attributes[0].offset = offsetof(Vertex, position);
+    attributes[0].shaderLocation = 0;
+    attributes[1].format = WGPUVertexFormat_Float32x2;
+    attributes[1].offset = offsetof(Vertex, texcoord);
+    attributes[1].shaderLocation = 1;
+
+    WGPUVertexBufferLayout vertexLayout = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
+    vertexLayout.arrayStride = sizeof(Vertex);
+    vertexLayout.attributeCount = std::size(attributes);
+    vertexLayout.attributes = attributes;
+
     WGPUColorTargetState colorTargetState = WGPU_COLOR_TARGET_STATE_INIT;
     colorTargetState.format = surfaceFormat;
     colorTargetState.writeMask = WGPUColorWriteMask_All;
@@ -133,6 +153,8 @@ WGPURenderPipeline createPipeline(WGPUDevice device, WGPUShaderModule shaderModu
     renderPipelineDescriptor.layout = pipelineLayout;
     renderPipelineDescriptor.vertex.module = shaderModule;
     renderPipelineDescriptor.vertex.entryPoint = {"vertexMain", WGPU_STRLEN};
+    renderPipelineDescriptor.vertex.buffers = &vertexLayout;
+    renderPipelineDescriptor.vertex.bufferCount = 1;
     renderPipelineDescriptor.primitive.topology = WGPUPrimitiveTopology_TriangleList;
     renderPipelineDescriptor.fragment = &fragmentState;
     WGPURenderPipeline renderPipeline = wgpuDeviceCreateRenderPipeline(device, &renderPipelineDescriptor);
@@ -146,6 +168,17 @@ int main() try {
     WGPUBindGroupLayout bindGroupLayout = createBindGroupLayout(app.device());
     WGPUShaderModule shaderModule = createShaderModule(app.device(), projectRoot / "shader.wgsl");
     WGPURenderPipeline renderPipeline = createPipeline(app.device(), shaderModule, app.surfaceFormat(), bindGroupLayout);
+
+    const Vertex triangle[] = {
+        {{0.f, 0.f}, {0.f, 0.f}},
+        {{200.f, 0.f}, {1.f, 0.f}},
+        {{0.f, 200.f}, {0.f, 1.f}},
+    };
+    WGPUBufferDescriptor buffer = WGPU_BUFFER_DESCRIPTOR_INIT;
+    buffer.size = sizeof(triangle);
+    buffer.usage = WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst;
+    WGPUBuffer vertexBuffer = wgpuDeviceCreateBuffer(app.device(), &buffer);
+    wgpuQueueWriteBuffer(app.queue(), vertexBuffer, 0, triangle, sizeof(triangle));
 
     WGPUSamplerDescriptor samplerDescriptor = WGPU_SAMPLER_DESCRIPTOR_INIT;
     samplerDescriptor.addressModeU = WGPUAddressMode_Repeat;
@@ -214,6 +247,14 @@ int main() try {
 
         wgpuRenderPassEncoderSetPipeline(renderPass, renderPipeline);
         wgpuRenderPassEncoderSetBindGroup(renderPass, 0, bindGroup, 0, nullptr);
+
+        const auto transform = math::orthographic(0.f, float(app.width()), float(app.height()), 0.f, 0.f, 1.f);
+        const auto transformTranspose = math::transpose(transform);
+
+        wgpuRenderPassEncoderSetImmediates(renderPass, 0, &transformTranspose, sizeof(transformTranspose));
+        wgpuRenderPassEncoderSetVertexBuffer(renderPass, 0, vertexBuffer, 0, WGPU_WHOLE_SIZE);
+        wgpuRenderPassEncoderDraw(renderPass, std::size(triangle), 1, 0, 0);
+
         wgpuRenderPassEncoderEnd(renderPass);
         wgpuRenderPassEncoderRelease(renderPass);
 
@@ -229,6 +270,7 @@ int main() try {
     }
 
     app.stopTextInput();
+    wgpuBufferRelease(vertexBuffer);
     wgpuBindGroupRelease(bindGroup);
     wgpuTextureViewRelease(textureView);
     wgpuTextureRelease(fontTexture);
