@@ -25,6 +25,11 @@ struct Vertex {
     math::vector2f texcoord;
 };
 
+struct Immediates {
+    math::matrix4f transform;
+    float sdfScale;
+};
+
 WGPUShaderModule createShaderModule(WGPUDevice device, std::filesystem::path const & path) {
     auto const source = loadFile(path);
 
@@ -114,7 +119,7 @@ WGPURenderPipeline createPipeline(WGPUDevice device, WGPUShaderModule shaderModu
     WGPUPipelineLayoutDescriptor pipelineLayoutDescriptor = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
     pipelineLayoutDescriptor.bindGroupLayoutCount = 1;
     pipelineLayoutDescriptor.bindGroupLayouts = &bindGroupLayout;
-    pipelineLayoutDescriptor.immediateSize = sizeof(math::matrix4f);
+    pipelineLayoutDescriptor.immediateSize = sizeof(Immediates);
     WGPUPipelineLayout pipelineLayout = wgpuDeviceCreatePipelineLayout(device, &pipelineLayoutDescriptor);
 
     WGPUVertexAttribute attributes[] = {WGPU_VERTEX_ATTRIBUTE_INIT, WGPU_VERTEX_ATTRIBUTE_INIT,};
@@ -138,7 +143,7 @@ WGPURenderPipeline createPipeline(WGPUDevice device, WGPUShaderModule shaderModu
     blendState.color.srcFactor = WGPUBlendFactor_SrcAlpha;
     blendState.color.dstFactor = WGPUBlendFactor_OneMinusSrcAlpha;
     blendState.color.operation = WGPUBlendOperation_Add;
-    blendState.alpha.srcFactor = WGPUBlendFactor_SrcAlpha;
+    blendState.alpha.srcFactor = WGPUBlendFactor_One;
     blendState.alpha.dstFactor = WGPUBlendFactor_OneMinusSrcAlpha;
     blendState.alpha.operation = WGPUBlendOperation_Add;
     colorTargetState.blend = &blendState;
@@ -306,9 +311,9 @@ int main() try {
         wgpuRenderPassEncoderSetBindGroup(renderPass, 0, bindGroup, 0, nullptr);
 
         const auto transform = math::orthographic(0.f, float(app.width()), float(app.height()), 0.f, 0.f, 1.f);
-        const auto transformTranspose = math::transpose(transform);
+        const Immediates immediates{math::transpose(transform), font.sdfScale};
+        wgpuRenderPassEncoderSetImmediates(renderPass, 0, &immediates, sizeof(immediates));
 
-        wgpuRenderPassEncoderSetImmediates(renderPass, 0, &transformTranspose, sizeof(transformTranspose));
         if (vertexCount > 0) {
             wgpuRenderPassEncoderSetVertexBuffer(renderPass, 0, vertexBuffer, 0, WGPU_WHOLE_SIZE);
             wgpuRenderPassEncoderDraw(renderPass, vertexCount, 1, 0, 0);

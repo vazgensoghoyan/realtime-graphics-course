@@ -1,7 +1,12 @@
 @group(0) @binding(0) var fontTexture: texture_2d<f32>;
 @group(0) @binding(1) var linearSampler: sampler;
 
-var<immediate> transform: mat4x4f;
+struct Immediates {
+    transform: mat4x4f,
+    sdfScale: f32,
+}
+
+var<immediate> immediates: Immediates;
 
 struct VertexIn {
     @location(0) position: vec2f,
@@ -16,12 +21,22 @@ struct VertexOut {
 @vertex
 fn vertexMain(in: VertexIn) -> VertexOut {
     return VertexOut(
-        transform * vec4f(in.position, 0.0, 1.0),
+        immediates.transform * vec4f(in.position, 0.0, 1.0),
         in.texcoord
+    );
+}
+
+fn median(v: vec3f) -> f32 {
+    return max(
+        min(v.r, v.g),
+        min(max(v.r, v.g), v.b)
     );
 }
 
 @fragment
 fn fragmentMain(in: VertexOut) -> @location(0) vec4f {
-    return vec4f(in.texcoord, 0.0, 1.0);
+    let msdf = textureSample(fontTexture, linearSampler, in.texcoord).rgb;
+    let distance = immediates.sdfScale * (median(msdf) - 0.5);
+    let alpha = smoothstep(-0.5, 0.5, distance);
+    return vec4f(0.0, 0.0, 0.0, alpha);
 }
