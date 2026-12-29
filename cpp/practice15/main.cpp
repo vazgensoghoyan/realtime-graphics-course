@@ -2,10 +2,13 @@
 #include <file_utils.hpp>
 #include <image_utils.hpp>
 #include <msdf_loader.hpp>
+#include <math/affine.hpp>
 #include <math/aliases.hpp>
+#include <math/projection.hpp>
 
 #include <webgpu.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
@@ -17,6 +20,16 @@
 #include <vector>
 
 static std::filesystem::path const projectRoot = PROJECT_ROOT;
+
+struct Vertex {
+    math::vector2f position;
+    math::vector2f texcoord;
+};
+
+struct Immediates {
+    math::matrix4f transform;
+    float sdfScale;
+};
 
 WGPUShaderModule createShaderModule(WGPUDevice device, std::filesystem::path const & path) {
     auto const source = loadFile(path);
@@ -107,8 +120,21 @@ WGPURenderPipeline createPipeline(WGPUDevice device, WGPUShaderModule shaderModu
     WGPUPipelineLayoutDescriptor pipelineLayoutDescriptor = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
     pipelineLayoutDescriptor.bindGroupLayoutCount = 1;
     pipelineLayoutDescriptor.bindGroupLayouts = &bindGroupLayout;
-    pipelineLayoutDescriptor.immediateSize = sizeof(math::matrix4f);
+    pipelineLayoutDescriptor.immediateSize = sizeof(Immediates);
     WGPUPipelineLayout pipelineLayout = wgpuDeviceCreatePipelineLayout(device, &pipelineLayoutDescriptor);
+
+    WGPUVertexAttribute attributes[] = {WGPU_VERTEX_ATTRIBUTE_INIT, WGPU_VERTEX_ATTRIBUTE_INIT,};
+    attributes[0].format = WGPUVertexFormat_Float32x2;
+    attributes[0].offset = offsetof(Vertex, position);
+    attributes[0].shaderLocation = 0;
+    attributes[1].format = WGPUVertexFormat_Float32x2;
+    attributes[1].offset = offsetof(Vertex, texcoord);
+    attributes[1].shaderLocation = 1;
+
+    WGPUVertexBufferLayout vertexLayout = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
+    vertexLayout.arrayStride = sizeof(Vertex);
+    vertexLayout.attributeCount = std::size(attributes);
+    vertexLayout.attributes = attributes;
 
     WGPUColorTargetState colorTargetState = WGPU_COLOR_TARGET_STATE_INIT;
     colorTargetState.format = surfaceFormat;
@@ -118,7 +144,7 @@ WGPURenderPipeline createPipeline(WGPUDevice device, WGPUShaderModule shaderModu
     blendState.color.srcFactor = WGPUBlendFactor_SrcAlpha;
     blendState.color.dstFactor = WGPUBlendFactor_OneMinusSrcAlpha;
     blendState.color.operation = WGPUBlendOperation_Add;
-    blendState.alpha.srcFactor = WGPUBlendFactor_SrcAlpha;
+    blendState.alpha.srcFactor = WGPUBlendFactor_One;
     blendState.alpha.dstFactor = WGPUBlendFactor_OneMinusSrcAlpha;
     blendState.alpha.operation = WGPUBlendOperation_Add;
     colorTargetState.blend = &blendState;
@@ -133,11 +159,78 @@ WGPURenderPipeline createPipeline(WGPUDevice device, WGPUShaderModule shaderModu
     renderPipelineDescriptor.layout = pipelineLayout;
     renderPipelineDescriptor.vertex.module = shaderModule;
     renderPipelineDescriptor.vertex.entryPoint = {"vertexMain", WGPU_STRLEN};
+    renderPipelineDescriptor.vertex.buffers = &vertexLayout;
+    renderPipelineDescriptor.vertex.bufferCount = 1;
     renderPipelineDescriptor.primitive.topology = WGPUPrimitiveTopology_TriangleList;
     renderPipelineDescriptor.fragment = &fragmentState;
     WGPURenderPipeline renderPipeline = wgpuDeviceCreateRenderPipeline(device, &renderPipelineDescriptor);
     wgpuPipelineLayoutRelease(pipelineLayout);
     return renderPipeline;
+}
+
+std::vector<Vertex> buildTextVertices(const std::string& text, const MsdfFont& font, const math::vector2f& atlasSize) {
+    std::vector<Vertex> vertices;
+    vertices.reserve(text.size() * 6);
+    math::vector2f pen{0.f, 0.f};
+
+    for (const char* cursor = text.c_str(); *cursor;) {
+        const auto it = font.glyphs.find(SDL_StepUTF8(&cursor, nullptr));
+        if (it == font.glyphs.end())
+            continue;
+
+        const auto& glyph = it->second;
+        const math::vector2f size{glyph.width, glyph.height};
+        const auto min = pen + math::vector2f{glyph.xOffset, glyph.yOffset};
+        const auto max = min + size;
+
+        const math::vector2f origin{glyph.x, glyph.y};
+        const auto uvMin = origin / atlasSize;
+        const auto uvMax = (origin + size) / atlasSize;
+
+        const Vertex topLeft{min, uvMin};
+        const Vertex topRight{{max.x(), min.y()}, {uvMax.x(), uvMin.y()}};
+        const Vertex bottomLeft{{min.x(), max.y()}, {uvMin.x(), uvMax.y()}};
+        const Vertex bottomRight{max, uvMax};
+
+        vertices.insert(vertices.end(), {
+            topLeft, topRight, bottomLeft,
+            topRight, bottomRight, bottomLeft,
+        });
+        pen.x() += glyph.advance;
+    }
+
+    return vertices;
+}
+
+math::vector2f findTextCenter(const std::vector<Vertex>& vertices) {
+    if (vertices.empty())
+        return {};
+
+    auto bounds = math::box2f::null();
+    for (const auto& vertex : vertices) {
+        bounds |= vertex.position;
+    }
+
+    return math::center(bounds);
+}
+
+std::uint32_t uploadVertices(WGPUDevice device, WGPUQueue queue, WGPUBuffer& buffer, const std::vector<Vertex>& vertices) {
+    if (vertices.empty())
+        return 0;
+
+    const auto byteSize = vertices.size() * sizeof(Vertex);
+    if (!buffer || byteSize > wgpuBufferGetSize(buffer)) {
+        if (buffer)
+            wgpuBufferRelease(buffer);
+
+        WGPUBufferDescriptor descriptor = WGPU_BUFFER_DESCRIPTOR_INIT;
+        descriptor.size = byteSize;
+        descriptor.usage = WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst;
+        buffer = wgpuDeviceCreateBuffer(device, &descriptor);
+    }
+
+    wgpuQueueWriteBuffer(queue, buffer, 0, vertices.data(), byteSize);
+    return static_cast<std::uint32_t>(vertices.size());
 }
 
 int main() try {
@@ -146,6 +239,9 @@ int main() try {
     WGPUBindGroupLayout bindGroupLayout = createBindGroupLayout(app.device());
     WGPUShaderModule shaderModule = createShaderModule(app.device(), projectRoot / "shader.wgsl");
     WGPURenderPipeline renderPipeline = createPipeline(app.device(), shaderModule, app.surfaceFormat(), bindGroupLayout);
+
+    WGPUBuffer vertexBuffer = nullptr;
+    std::uint32_t vertexCount = 0;
 
     WGPUSamplerDescriptor samplerDescriptor = WGPU_SAMPLER_DESCRIPTOR_INIT;
     samplerDescriptor.addressModeU = WGPUAddressMode_Repeat;
@@ -158,10 +254,17 @@ int main() try {
 
     auto const font = loadMsdfFont(projectRoot / "font/font-msdf.json");
     WGPUTexture fontTexture = loadTexture(app.device(), app.queue(), font.texturePath);
+
+    const math::vector2f atlasSize{
+        wgpuTextureGetWidth(fontTexture),
+        wgpuTextureGetHeight(fontTexture),
+    };
+
     WGPUTextureView textureView = wgpuTextureCreateView(fontTexture, nullptr);
     WGPUBindGroup bindGroup = createBindGroup(app.device(), bindGroupLayout, textureView, linearSampler);
 
     std::string text = "Hello, world!";
+    math::vector2f textCenter{};
     bool textChanged = true;
     app.startTextInput();
 
@@ -198,6 +301,13 @@ int main() try {
         if (!surfaceTexture)
             continue;
 
+        if (textChanged) {
+            const auto vertices = buildTextVertices(text, font, atlasSize);
+            textCenter = findTextCenter(vertices);
+            vertexCount = uploadVertices(app.device(), app.queue(), vertexBuffer, vertices);
+            textChanged = false;
+        }
+
         WGPUTextureView targetView = wgpuTextureCreateView(surfaceTexture->texture, nullptr);
         WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(app.device(), nullptr);
 
@@ -214,6 +324,22 @@ int main() try {
 
         wgpuRenderPassEncoderSetPipeline(renderPass, renderPipeline);
         wgpuRenderPassEncoderSetBindGroup(renderPass, 0, bindGroup, 0, nullptr);
+
+        const float halfWidth = app.width() / 2.f;
+        const float halfHeight = app.height() / 2.f;
+        const auto projection = math::orthographic(-halfWidth, halfWidth, halfHeight, -halfHeight, 0.f, 1.f);
+        const auto transform = projection
+            * math::scale(math::vector3f{5.f, 5.f, 1.f})
+            * math::translation(-math::append_zero(textCenter));
+
+        const Immediates immediates{math::transpose(transform), font.sdfScale};
+        wgpuRenderPassEncoderSetImmediates(renderPass, 0, &immediates, sizeof(immediates));
+
+        if (vertexCount > 0) {
+            wgpuRenderPassEncoderSetVertexBuffer(renderPass, 0, vertexBuffer, 0, WGPU_WHOLE_SIZE);
+            wgpuRenderPassEncoderDraw(renderPass, vertexCount, 1, 0, 0);
+        }
+
         wgpuRenderPassEncoderEnd(renderPass);
         wgpuRenderPassEncoderRelease(renderPass);
 
@@ -229,6 +355,9 @@ int main() try {
     }
 
     app.stopTextInput();
+    if (vertexBuffer) {
+        wgpuBufferRelease(vertexBuffer);
+    }
     wgpuBindGroupRelease(bindGroup);
     wgpuTextureViewRelease(textureView);
     wgpuTextureRelease(fontTexture);
