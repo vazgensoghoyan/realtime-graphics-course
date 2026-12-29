@@ -51,6 +51,7 @@ struct Model
     WGPUBuffer indexBuffer;
     WGPUIndexFormat indexFormat;
     std::uint32_t indexCount;
+    float radius;
 };
 
 std::array<math::vector4f, 6> frustumPlanes(math::matrix4f const & viewProjection) {
@@ -69,6 +70,16 @@ std::array<math::vector4f, 6> frustumPlanes(math::matrix4f const & viewProjectio
         plane /= math::length(math::head<3>(plane));
     }
     return planes;
+}
+
+bool isVisible(const std::array<math::vector4f, 6>& planes, const math::vector3f& position, float radius) {
+    const auto center = math::append_one(position);
+    for (const auto& plane : planes) {
+        if (math::dot(plane, center) > radius) {
+            return false;
+        }
+    }
+    return true;
 }
 
 WGPUShaderModule createShaderModule(WGPUDevice device, std::filesystem::path const & path) {
@@ -235,6 +246,11 @@ Model createModel(WGPUDevice device, WGPUQueue queue, GltfModel const & inputMod
     copyAttribute(primitive.normal, &Vertex::normal, ComponentType::Float32, 3);
     copyAttribute(primitive.texcoord, &Vertex::texcoord, ComponentType::Float32, 2);
 
+    float radius = 0.f;
+    for (const auto& vertex : vertices) {
+        math::make_max(radius, math::length(vertex.position));
+    }
+
     auto const & indices = primitive.indices;
     WGPUIndexFormat const format = indexFormat(indices);
     std::size_t const indexSize = format == WGPUIndexFormat_Uint16 ? sizeof(std::uint16_t) : sizeof(std::uint32_t);
@@ -251,6 +267,7 @@ Model createModel(WGPUDevice device, WGPUQueue queue, GltfModel const & inputMod
         .indexBuffer = loadBuffer(device, queue, indexData, WGPUBufferUsage_Index),
         .indexFormat = format,
         .indexCount = indices.count,
+        .radius = radius,
     };
 }
 
@@ -363,14 +380,10 @@ int main() try {
         models.push_back(createModel(app.device(), app.queue(), inputModel, mesh.primitives.at(0)));
     }
 
+    const auto& model = models[0];
     std::vector<math::vector3f> positions;
     positions.reserve(1024);
-    for (int x = -16; x < 16; ++x) {
-        for (int z = -16; z < 16; ++z) {
-            positions.push_back({float(x), 0.f, float(z)});
-        }
-    }
-    WGPUBuffer instanceBuffer = loadBuffer(app.device(), app.queue(), positions, WGPUBufferUsage_Vertex);
+    WGPUBuffer instanceBuffer = createBuffer(app.device(), 1024 * sizeof(math::vector3f), WGPUBufferUsage_Vertex);
 
     WGPUTexture depthBuffer = nullptr;
     WGPUTextureView depthBufferView = nullptr;
@@ -450,6 +463,23 @@ int main() try {
         math::matrix4f const projection = math::perspective(std::numbers::pi_v<float> / 2.f,
             app.width() * 1.f / app.height(), 0.1f, 100.f);
         math::matrix4f const viewProjection = projection * view;
+
+        const auto planes = frustumPlanes(viewProjection);
+        positions.clear();
+        for (int x = -16; x < 16; ++x) {
+            for (int z = -16; z < 16; ++z) {
+                const math::vector3f position{float(x), 0.f, float(z)};
+                if (isVisible(planes, position, model.radius)) {
+                    positions.push_back(position);
+                }
+            }
+        }
+
+        std::cout << "visible instances: " << positions.size() << '\n';
+        if (!positions.empty()) {
+            wgpuQueueWriteBuffer(app.queue(), instanceBuffer, 0, positions.data(), positions.size() * sizeof(math::vector3f));
+        }
+
         CameraUniforms const cameraUniforms {
             .viewProjectionTranspose = math::transpose(viewProjection),
         };
@@ -482,7 +512,6 @@ int main() try {
         wgpuRenderPassEncoderSetBindGroup(renderPass, 0, uniformBindGroup, 0, nullptr);
         wgpuRenderPassEncoderSetBindGroup(renderPass, 1, textureBindGroup, 0, nullptr);
 
-        auto const & model = models[0];
         wgpuRenderPassEncoderSetVertexBuffer(renderPass, 0, model.vertexBuffer, 0, WGPU_WHOLE_SIZE);
         wgpuRenderPassEncoderSetVertexBuffer(renderPass, 1, instanceBuffer, 0, WGPU_WHOLE_SIZE);
         wgpuRenderPassEncoderSetIndexBuffer(renderPass, model.indexBuffer, model.indexFormat, 0, WGPU_WHOLE_SIZE);
